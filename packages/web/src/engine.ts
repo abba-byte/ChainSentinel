@@ -180,6 +180,7 @@ import {
 	TEAM_VERIFIER_APPEND_PROMPT,
 	VERIFIER_APPEND_PROMPT,
 } from "./swarm-member-runner.ts";
+import { swarmScheduleDefaults, validateSwarmScheduleSettings } from "./swarm-schedule.ts";
 import {
 	createLocalBoardTool,
 	createSwarmCoordinatorTools,
@@ -655,6 +656,9 @@ export class EngineManager {
 		if (input.verifiersEnabled !== undefined && typeof input.verifiersEnabled !== "boolean") {
 			throw new Error(t("验证者开关格式错误"));
 		}
+		const swarmSchedule = input.swarmSchedule
+			? validateSwarmScheduleSettings({ ...swarmScheduleDefaults, ...input.swarmSchedule })
+			: undefined;
 		if (submission) {
 			const existing = this.store.findSubmittedEngine(submission.source, submission.key);
 			if (existing) {
@@ -695,6 +699,7 @@ export class EngineManager {
 			presetIds: normalizePresetIds(this.agentDir, input.presetIds),
 			presetOptional: input.presetOptional,
 			verifiersEnabled: input.verifiersEnabled !== false,
+			swarmSchedule,
 			limits,
 			gateMode,
 			capabilities: normalizeCapabilities(input.capabilities, {
@@ -4147,6 +4152,7 @@ export class EngineManager {
 		return createSwarmExecutorTools({
 			...common,
 			deriveAssignment,
+			swarmSchedule: entry.engine.swarmSchedule,
 			verifiersEnabled: this.verifiersEnabled(entry.engine),
 			localBoard: this.localBoardEnabled(entry.engine)
 				? this.createMemberLocalBoardPort(entry, member.id)
@@ -4399,6 +4405,7 @@ export class EngineManager {
 
 		return {
 			presetOptional: entry.engine.presetOptional,
+			swarmSchedule: entry.engine.swarmSchedule,
 			verifiersEnabled: this.verifiersEnabled(entry.engine),
 			readBoard: (input) => {
 				// Watching the board for member reports burns tokens; a mention wakes the
@@ -6538,7 +6545,9 @@ function buildSwarmResumePrompt(engine: SentinelEngine, finishLabel: string): st
 		"当前对象：",
 		formatSwarmObjects(engine.objects, 30),
 		"当前分工：",
-		formatSwarmAssignments(engine.assignments, engine.artifacts, engine.reviews, engine.objects),
+		formatSwarmAssignments(engine.assignments, engine.artifacts, engine.reviews, engine.objects, {
+			schedule: engine.swarmSchedule,
+		}),
 	].join("\n");
 	const goal = engine.goal;
 	if (!goal) {
@@ -6808,7 +6817,9 @@ function buildSnapshotReport(engine: SentinelEngine): { filename: string; markdo
 			"",
 			engine.verifiersEnabled === false ? "## 分工" : "## 分工与复核",
 			"",
-			formatSwarmAssignments(engine.assignments, engine.artifacts, engine.reviews, engine.objects),
+			formatSwarmAssignments(engine.assignments, engine.artifacts, engine.reviews, engine.objects, {
+				schedule: engine.swarmSchedule,
+			}),
 		);
 	} else {
 		lines.push(

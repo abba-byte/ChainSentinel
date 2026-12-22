@@ -4041,7 +4041,7 @@
 					}
 				},
 				{
-					"$ref": "#/$defs/Pick__SecurityCheckSource__name_enabled_branch_repository_intervalHours_directory"
+					"$ref": "#/$defs/Pick__SecurityCheckSource__enabled_name_branch_repository_intervalHours_directory"
 				}
 			]
 		},
@@ -6067,6 +6067,10 @@
 					"$ref": "#/$defs/SentinelEngineScheduleInput",
 					"description": "When set, the engine is saved as scheduled instead of starting immediately."
 				},
+				"swarmSchedule": {
+					"$ref": "#/$defs/Partial__SwarmScheduleSettings",
+					"description": "Waiting compensation thresholds; omitted means defaults (enabled, 600s)."
+				},
 				"verifiersEnabled": {
 					"type": "boolean",
 					"description": "Whether this run may use independent verifiers and reviews; omitted means enabled."
@@ -6713,6 +6717,18 @@
 				}
 			}
 		},
+		"Partial__SwarmScheduleSettings": {
+			"type": "object",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"revisitSeconds": {
+					"type": "number",
+					"description": "Seconds of inactivity after which an unsettled assignment counts as stale."
+				}
+			}
+		},
 		"Partial__TrafficConfig": {
 			"type": "object",
 			"properties": {
@@ -6749,7 +6765,7 @@
 				"id"
 			]
 		},
-		"Pick__SecurityCheckSource__name_enabled_branch_repository_intervalHours_directory": {
+		"Pick__SecurityCheckSource__enabled_name_branch_repository_intervalHours_directory": {
 			"type": "object",
 			"properties": {
 				"branch": {
@@ -6772,8 +6788,8 @@
 				}
 			},
 			"required": [
-				"name",
 				"enabled",
+				"name",
 				"branch",
 				"repository",
 				"intervalHours",
@@ -6782,8 +6798,8 @@
 		},
 		"PocImportJobStatus": {
 			"enum": [
-				"error",
 				"done",
+				"error",
 				"queued",
 				"running"
 			]
@@ -10944,6 +10960,10 @@
 				"submissionSource": {
 					"type": "string"
 				},
+				"swarmSchedule": {
+					"$ref": "#/$defs/SwarmScheduleSettings",
+					"description": "Waiting compensation for the swarm board; absent or old records mean the defaults (enabled, 600s)."
+				},
 				"targets": {
 					"type": "array",
 					"description": "Engagement target list; empty for a \"team\" run.",
@@ -11090,6 +11110,10 @@
 				"schedule": {
 					"$ref": "#/$defs/SentinelEngineScheduleInput",
 					"description": "When set, the engine is saved as scheduled instead of starting immediately."
+				},
+				"swarmSchedule": {
+					"$ref": "#/$defs/Partial__SwarmScheduleSettings",
+					"description": "Waiting compensation thresholds; omitted means defaults (enabled, 600s)."
 				},
 				"targets": {
 					"type": "string",
@@ -15832,8 +15856,8 @@
 				},
 				"status": {
 					"enum": [
-						"error",
 						"done",
+						"error",
 						"aborted",
 						"running"
 					]
@@ -15909,8 +15933,8 @@
 		"SentinelSubagentStatus": {
 			"description": "Lifecycle of one sub-agent run.",
 			"enum": [
-				"error",
 				"done",
+				"error",
 				"aborted",
 				"running"
 			]
@@ -17093,8 +17117,8 @@
 		"SentinelSwarmArtifactStatus": {
 			"description": "Verification status of one versioned candidate artifact.",
 			"enum": [
-				"submitted",
 				"approved",
+				"submitted",
 				"rework_required",
 				"insufficient_evidence",
 				"superseded"
@@ -17252,12 +17276,12 @@
 		"SentinelSwarmAssignmentStatus": {
 			"description": "Lifecycle status of a coordinator assignment.",
 			"enum": [
-				"in_progress",
+				"approved",
 				"cancelled",
+				"in_progress",
 				"submitted",
 				"assigned",
 				"in_review",
-				"approved",
 				"rework_required",
 				"insufficient_evidence"
 			]
@@ -19235,6 +19259,23 @@
 				"toolUse",
 				"aborted",
 				"deferred"
+			]
+		},
+		"SwarmScheduleSettings": {
+			"type": "object",
+			"description": "Pure scheduling helpers for the swarm board. Waiting compensation: any assignment whose `updated_at` is older than the revisit window is surfaced ahead of everything else. The coordinator is an LLM and does not consume SQL ORDER BY, so this module only produces a stable sort key and the board formatter renders the resulting warning text. It is a read-side hint, never a write path; disabling it changes nothing but the text.",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"revisitSeconds": {
+					"type": "number",
+					"description": "Seconds of inactivity after which an unsettled assignment counts as stale."
+				}
+			},
+			"required": [
+				"enabled",
+				"revisitSeconds"
 			]
 		},
 		"SystemMessage": {
@@ -29346,7 +29387,7 @@
 		}
 	},
 	"typesSource": {
-		"hash": "2156158512f7c868d89ee0e5e18ecc4ce827ddd9164f6183eaac7625652a03cd",
+		"hash": "b26f6cf5307f6ea4f9543d4fe27a6051d9d55c4c98f2e0cc7f29da301751790f",
 		"files": [
 			"packages/agent/src/agent-loop.ts",
 			"packages/agent/src/agent.ts",
@@ -30080,6 +30121,7 @@
 			"packages/web/src/swarm-goal.ts",
 			"packages/web/src/swarm-local-board.ts",
 			"packages/web/src/swarm-member-runner.ts",
+			"packages/web/src/swarm-schedule.ts",
 			"packages/web/src/swarm-tools.ts",
 			"packages/web/src/tool-audit.ts",
 			"packages/web/src/tool-gate.ts",

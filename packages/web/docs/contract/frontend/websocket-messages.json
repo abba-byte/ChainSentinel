@@ -14002,8 +14002,8 @@
 				},
 				"status": {
 					"enum": [
-						"error",
 						"done",
+						"error",
 						"aborted",
 						"running"
 					]
@@ -14031,8 +14031,8 @@
 		"SentinelSubagentStatus": {
 			"description": "Lifecycle of one sub-agent run.",
 			"enum": [
-				"error",
 				"done",
+				"error",
 				"aborted",
 				"running"
 			]
@@ -30233,6 +30233,10 @@
 					"$ref": "#/$defs/SentinelEngineScheduleInput",
 					"description": "When set, the engine is saved as scheduled instead of starting immediately."
 				},
+				"swarmSchedule": {
+					"$ref": "#/$defs/Partial__SwarmScheduleSettings",
+					"description": "Waiting compensation thresholds; omitted means defaults (enabled, 600s)."
+				},
 				"targets": {
 					"type": "string",
 					"description": "One target per line, `target [note]`; blank lines dropped. Required for an engagement, ignored for a team."
@@ -30322,6 +30326,18 @@
 				"timezone",
 				"startAt"
 			]
+		},
+		"Partial__SwarmScheduleSettings": {
+			"type": "object",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"revisitSeconds": {
+					"type": "number",
+					"description": "Seconds of inactivity after which an unsettled assignment counts as stale."
+				}
+			}
 		},
 		"Ws.client.engine_set_gate_mode": {
 			"type": "object",
@@ -30885,6 +30901,10 @@
 				"submissionSource": {
 					"type": "string"
 				},
+				"swarmSchedule": {
+					"$ref": "#/$defs/SwarmScheduleSettings",
+					"description": "Waiting compensation for the swarm board; absent or old records mean the defaults (enabled, 600s)."
+				},
 				"targets": {
 					"type": "array",
 					"description": "Engagement target list; empty for a \"team\" run.",
@@ -31045,8 +31065,8 @@
 		"SentinelSwarmArtifactStatus": {
 			"description": "Verification status of one versioned candidate artifact.",
 			"enum": [
-				"submitted",
 				"approved",
+				"submitted",
 				"rework_required",
 				"insufficient_evidence",
 				"superseded"
@@ -31184,12 +31204,12 @@
 		"SentinelSwarmAssignmentStatus": {
 			"description": "Lifecycle status of a coordinator assignment.",
 			"enum": [
-				"in_progress",
+				"approved",
 				"cancelled",
+				"in_progress",
 				"submitted",
 				"assigned",
 				"in_review",
-				"approved",
 				"rework_required",
 				"insufficient_evidence"
 			]
@@ -31949,6 +31969,23 @@
 				"running",
 				"paused",
 				"stopped"
+			]
+		},
+		"SwarmScheduleSettings": {
+			"type": "object",
+			"description": "Pure scheduling helpers for the swarm board. Waiting compensation: any assignment whose `updated_at` is older than the revisit window is surfaced ahead of everything else. The coordinator is an LLM and does not consume SQL ORDER BY, so this module only produces a stable sort key and the board formatter renders the resulting warning text. It is a read-side hint, never a write path; disabling it changes nothing but the text.",
+			"properties": {
+				"enabled": {
+					"type": "boolean"
+				},
+				"revisitSeconds": {
+					"type": "number",
+					"description": "Seconds of inactivity after which an unsettled assignment counts as stale."
+				}
+			},
+			"required": [
+				"enabled",
+				"revisitSeconds"
 			]
 		},
 		"SentinelEngineTarget": {

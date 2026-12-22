@@ -59,5 +59,9 @@
 		"packages/coding-agent/examples/**/*",
 		"packages/agent/examples/**/*"
 	],
-	"exclude": ["**/dist/**", "packages/coding-agent/examples/extensions/gondolin/**"]
+	"exclude": [
+		"**/dist/**",
+		"packages/coding-agent/examples/extensions/gondolin/**",
+		"packages/web/test/swarm-local-board-bench.test.ts"
+	]
 }

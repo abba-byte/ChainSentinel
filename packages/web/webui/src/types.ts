@@ -3959,6 +3959,8 @@ export interface SentinelEngine {
 	presetOptional: boolean;
 	/** Whether independent verifiers and reviews are enabled for this run; omitted/old records mean enabled. */
 	verifiersEnabled?: boolean;
+	/** Waiting compensation for the swarm board; absent records use the defaults. */
+	swarmSchedule?: { enabled: boolean; revisitSeconds: number };
 	limits: SentinelEngineLimits;
 	gateMode: SentinelEngineGateMode;
 	capabilities: SentinelEngineCapabilities;
@@ -4047,6 +4049,8 @@ export interface SentinelEngineCreateInput {
 	presetOptional?: boolean;
 	/** Whether independent verifiers and reviews are enabled; omitted means enabled. */
 	verifiersEnabled?: boolean;
+	/** Waiting compensation thresholds; omitted means defaults (enabled, 600s). */
+	swarmSchedule?: { enabled?: boolean; revisitSeconds?: number };
 	limits: SentinelEngineLimits;
 	gateMode?: SentinelEngineGateMode;
 	capabilities?: Partial<SentinelEngineCapabilities>;

@@ -62,6 +62,7 @@ import {
 	localBoardItemsFor,
 	localBoardKindLabel,
 } from "./swarm-local-board.ts";
+import type { SwarmScheduleSettings } from "./swarm-schedule.ts";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -113,6 +114,8 @@ export interface SwarmCommonPort {
 		assignmentId?: string;
 		artifactId?: string;
 	}): SwarmBoardReadResult;
+	/** Waiting compensation for this run's board text; defaults applied when omitted. */
+	swarmSchedule?: SwarmScheduleSettings;
 }
 
 export interface SwarmCoordinatorPort extends SwarmCommonPort {
@@ -334,6 +337,7 @@ function formatBoardRead(
 		author?: string;
 		kind?: string;
 		includeSettled?: boolean;
+		swarmSchedule?: SwarmScheduleSettings;
 	},
 ): string {
 	const sections: string[] = [];
@@ -406,6 +410,7 @@ function formatBoardRead(
 	sections.push(
 		`【分工看板】\n${formatSwarmAssignments(result.assignments, result.artifacts, result.reviews, result.objects, {
 			includeSettled: options.includeSettled,
+			schedule: options.swarmSchedule,
 		})}`,
 	);
 	if (result.locks.length > 0) {
@@ -477,6 +482,7 @@ function createSharedBoardTools(port: SwarmCommonPort): ToolDefinition[] {
 							author: params.author,
 							kind: params.kind,
 							includeSettled: params.include_settled,
+							swarmSchedule: port.swarmSchedule,
 						}),
 					},
 				],

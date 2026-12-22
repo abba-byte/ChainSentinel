@@ -1,3 +1,4 @@
+import type { SwarmScheduleSettings } from "./swarm-schedule.ts";
 /** Wire protocol shared by the Full Chain Sentinel web console server and browser client. */
 
 import type { Api, Model, ModelThinkingLevel, ThinkingLevelMap } from "@earendil-works/pi-ai";
@@ -2330,6 +2331,8 @@ export interface SentinelEngine {
 	presetOptional: boolean;
 	/** Whether this run may use independent verifier members and reviews. Defaults true when omitted. */
 	verifiersEnabled?: boolean;
+	/** Waiting compensation for the swarm board; absent or old records mean the defaults (enabled, 600s). */
+	swarmSchedule?: SwarmScheduleSettings;
 	limits: SentinelEngineLimits;
 	/** How this engine's member commands are gated; see SentinelEngineGateMode. */
 	gateMode: SentinelEngineGateMode;
@@ -4302,6 +4305,8 @@ export interface SentinelEngineCreateInput {
 	presetOptional?: boolean;
 	/** Whether this run may use independent verifiers and reviews; omitted means enabled. */
 	verifiersEnabled?: boolean;
+	/** Waiting compensation thresholds; omitted means defaults (enabled, 600s). */
+	swarmSchedule?: Partial<SwarmScheduleSettings>;
 	limits: SentinelEngineLimits;
 	/** Defaults to `auto` when omitted. */
 	gateMode?: SentinelEngineGateMode;

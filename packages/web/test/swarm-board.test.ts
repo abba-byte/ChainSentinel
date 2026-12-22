@@ -399,7 +399,8 @@ describe("formatting", () => {
 			checkedEvidence: [],
 			createdAt: 3,
 		};
-		expect(formatSwarmAssignments([assignment], [artifact], [review])).toBe(
+		// Compensation off: this test pins the line format, not the schedule.
+		expect(formatSwarmAssignments([assignment], [artifact], [review], [], { schedule: false })).toBe(
 			"- [需返工] a1「登录面排查」负责人：@Recon，验证者：@auditor，目标：https://example.com，需独立复核，最新成果：art2 v2（未分类，rework_required），最新复核：需返工（@auditor）",
 		);
 		const bare: SentinelSwarmAssignment = {
@@ -413,7 +414,7 @@ describe("formatting", () => {
 			latestReviewId: null,
 			status: "assigned",
 		};
-		expect(formatSwarmAssignments([bare], [], [])).toBe(
+		expect(formatSwarmAssignments([bare], [], [], [], { schedule: false })).toBe(
 			"- [已分工] a2「登录面排查」负责人：@Recon，目标：全局，免复核",
 		);
 		expect(formatSwarmAssignments([], [], [])).toBe("（尚无分工）");
@@ -511,7 +512,7 @@ describe("formatting", () => {
 			status: "approved",
 			createdAt: 1,
 		};
-		expect(formatSwarmAssignments([assignment], [artifact], [], [object])).toBe(
+		expect(formatSwarmAssignments([assignment], [artifact], [], [object], { schedule: false })).toBe(
 			"- [执行中] a1「溯源」负责人：@Recon，目标：10.0.0.5，对象：10.0.0.5，事项类型：事件，派生自成果：art1，免复核，最新成果：art1 v1（画像，approved）",
 		);
 		expect(
@@ -529,6 +530,7 @@ describe("formatting", () => {
 				[],
 				[],
 				[object],
+				{ schedule: false },
 			),
 		).toBe("- [执行中] a2「溯源」负责人：@Recon，目标：10.0.0.5，对象：10.0.0.5，派生自复核：rev1，免复核");
 	});

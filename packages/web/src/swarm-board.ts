@@ -20,6 +20,14 @@ import type {
 	SentinelSwarmReview,
 } from "./protocol.ts";
 
+import {
+	compareSwarmOrder,
+	isStaleSince,
+	type SwarmScheduleSettings,
+	staleMinutes,
+	swarmScheduleDefaults,
+} from "./swarm-schedule.ts";
+
 /** Tools whose unclosed execution across a process restart must be verified before retrying. */
 const EXTERNAL_WRITE_TOOLS = new Set([
 	"bash",
@@ -314,6 +322,10 @@ export interface FormatSwarmAssignmentsOptions {
 	includeSettled?: boolean;
 	/** Max assignments listed in full before folding the rest; defaults to 40 when includeSettled is false, unlimited when true. */
 	limit?: number;
+	/** Waiting compensation: unsettled work older than the window is flagged and listed first. */
+	schedule?: Partial<SwarmScheduleSettings> | false;
+	/** Clock override for tests; defaults to Date.now(). */
+	now?: number;
 }
 
 function isSettledForBoard(assignment: SentinelSwarmAssignment): boolean {
@@ -335,21 +347,55 @@ export function formatSwarmAssignments(
 	const artifactById = new Map(artifacts.map((artifact) => [artifact.id, artifact]));
 	const reviewById = new Map(reviews.map((review) => [review.id, review]));
 	const objectById = new Map(objects.map((object) => [object.id, object]));
+	// Waiting compensation, read-side only: a stale assignment is listed before
+	// active work and flagged, so the coordinator can see what it has been skipping.
+	// Disabled or absent settings leave the original creation order untouched.
+	const schedule: SwarmScheduleSettings | null =
+		options.schedule === false
+			? null
+			: { ...swarmScheduleDefaults, ...(options.schedule ?? {}), enabled: options.schedule?.enabled ?? true };
+	const now = options.now ?? Date.now();
+	const compensation = schedule?.enabled ? schedule : null;
+	const ordered =
+		compensation === null
+			? assignments
+			: [...assignments].sort((a, b) => compareSwarmOrder(a, b, now, compensation.revisitSeconds));
+	const staleOpen = compensation
+		? ordered.filter(
+				(item) => !isSettledForBoard(item) && isStaleSince(item.updatedAt, now, compensation.revisitSeconds),
+			)
+		: [];
 	// Fold settled assignments automatically once the board grows past 12 assignments,
 	// unless the caller explicitly asked for includeSettled: true.
 	const foldSettled =
-		options.includeSettled === false || (options.includeSettled === undefined && assignments.length > 12);
-	const visible = foldSettled ? assignments.filter((item) => !isSettledForBoard(item)) : assignments;
+		options.includeSettled === false || (options.includeSettled === undefined && ordered.length > 12);
+	const visible = foldSettled ? ordered.filter((item) => !isSettledForBoard(item)) : ordered;
 	const foldedApproved = foldSettled
-		? assignments.filter(
-				(item) => item.status === "approved" || (item.status === "submitted" && !item.requiresReview),
-			).length
+		? ordered.filter((item) => item.status === "approved" || (item.status === "submitted" && !item.requiresReview))
+				.length
 		: 0;
-	const foldedCancelled = foldSettled ? assignments.filter((item) => item.status === "cancelled").length : 0;
+	const foldedCancelled = foldSettled ? ordered.filter((item) => item.status === "cancelled").length : 0;
 	const cap = options.limit ?? (options.includeSettled === true ? visible.length : 40);
 	const sliced = visible.slice(0, cap);
 
+	const staleHeader =
+		staleOpen.length === 0
+			? []
+			: [
+					`注意：以下 ${staleOpen.length} 项分工已超过 ${Math.round((compensation?.revisitSeconds ?? 0) / 60)} 分钟未推进，应优先处理或明确取消：`,
+					...staleOpen.map(
+						(item) =>
+							`- ${item.id}「${item.title}」（已搁置 ${staleMinutes(item.updatedAt, now)} 分钟，负责人：@${item.ownerName}）`,
+					),
+				];
+
 	const lines = sliced.map((assignment) => {
+		const staleMark =
+			compensation &&
+			!isSettledForBoard(assignment) &&
+			isStaleSince(assignment.updatedAt, now, compensation.revisitSeconds)
+				? `⚠ 已搁置 ${staleMinutes(assignment.updatedAt, now)} 分钟｜`
+				: "";
 		const artifact = assignment.latestArtifactId ? artifactById.get(assignment.latestArtifactId) : undefined;
 		const review = assignment.latestReviewId ? reviewById.get(assignment.latestReviewId) : undefined;
 		const object = assignment.objectId ? objectById.get(assignment.objectId) : undefined;
@@ -365,7 +411,7 @@ export function formatSwarmAssignments(
 			? `，最新成果：${artifact.id} v${artifact.version}（${artifactKindLabel(artifact.kind)}，${artifact.status}）`
 			: "";
 		const reviewNote = review ? `，最新复核：${VERDICT_LABELS[review.verdict]}（@${review.verifierName}）` : "";
-		return `- [${ASSIGNMENT_STATUS_LABELS[assignment.status]}] ${assignment.id}「${assignment.title}」负责人：@${assignment.ownerName}${verifier}，目标：${assignment.target ?? "全局"}${objectNote}${kindNote}${sourceNote}${assignment.requiresReview ? "，需独立复核" : "，免复核"}${artifactNote}${reviewNote}`;
+		return `- ${staleMark}[${ASSIGNMENT_STATUS_LABELS[assignment.status]}] ${assignment.id}「${assignment.title}」负责人：@${assignment.ownerName}${verifier}，目标：${assignment.target ?? "全局"}${objectNote}${kindNote}${sourceNote}${assignment.requiresReview ? "，需独立复核" : "，免复核"}${artifactNote}${reviewNote}`;
 	});
 	if (visible.length === 0 && foldSettled) {
 		lines.push("（当前无未结案分工）");
@@ -383,7 +429,7 @@ export function formatSwarmAssignments(
 			`（已折叠${parts.join("、")}，摘要见上方【结论摘要】；如需展开全部历史分工请传 include_settled=true）`,
 		);
 	}
-	return lines.join("\n");
+	return [...staleHeader, ...lines].join("\n");
 }
 
 const CONCLUSION_DIGEST_ITEM_CHARS = 300;

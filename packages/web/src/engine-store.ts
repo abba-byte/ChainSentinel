@@ -87,6 +87,7 @@ import {
 	removeLocalBoardItemOnBoard,
 	upsertLocalBoardItemOnBoard,
 } from "./swarm-local-board.ts";
+import { parseSwarmSchedule, type SwarmScheduleSettings } from "./swarm-schedule.ts";
 
 const MAX_EVENT_BYTES = 64 * 1024;
 
@@ -107,6 +108,7 @@ CREATE TABLE IF NOT EXISTS engines (
   preset_ids TEXT NOT NULL DEFAULT '[]',
   preset_optional INTEGER NOT NULL DEFAULT 1,
   verifiers_enabled INTEGER NOT NULL DEFAULT 1,
+  swarm_schedule TEXT,
   limits TEXT NOT NULL,
   gate_mode TEXT NOT NULL DEFAULT 'auto',
   capabilities TEXT,
@@ -345,6 +347,7 @@ interface EngineRow {
 	preset_ids: string;
 	preset_optional: number;
 	verifiers_enabled: number;
+	swarm_schedule: string | null;
 	limits: string;
 	gate_mode: string;
 	capabilities: string | null;
@@ -577,6 +580,7 @@ export class EngineStore {
 		addEngineColumn("preset_ids", "preset_ids TEXT NOT NULL DEFAULT '[]'");
 		addEngineColumn("preset_optional", "preset_optional INTEGER NOT NULL DEFAULT 1");
 		addEngineColumn("verifiers_enabled", "verifiers_enabled INTEGER NOT NULL DEFAULT 1");
+		addEngineColumn("swarm_schedule", "swarm_schedule TEXT");
 		addEngineColumn("schedule", "schedule TEXT");
 		if (!engineColumns.includes("started_at")) {
 			this.db.exec("ALTER TABLE engines ADD COLUMN started_at INTEGER");
@@ -669,6 +673,8 @@ export class EngineStore {
 					ref: assignment.target,
 					source: "assignment",
 				});
+				// Migration backfill, not coordinator progress: keep updated_at untouched so
+				// waiting compensation still sees the assignment's real last activity.
 				this.db.prepare("UPDATE swarm_assignments SET object_id = ? WHERE id = ?").run(object.id, assignment.id);
 			}
 		});
@@ -788,6 +794,7 @@ export class EngineStore {
 		presetIds?: string[];
 		presetOptional?: boolean;
 		verifiersEnabled?: boolean;
+		swarmSchedule?: SwarmScheduleSettings;
 		limits: SentinelEngineLimits;
 		gateMode: SentinelEngineGateMode;
 		capabilities?: SentinelEngineCapabilities;
@@ -823,9 +830,9 @@ export class EngineStore {
 				.prepare(
 					`INSERT INTO engines (
 						id, architecture, kind, brief, project_id, project_name, name, status, targets, doctrines,
-						preset_ids, preset_optional, verifiers_enabled, limits, gate_mode, capabilities, schedule,
+						preset_ids, preset_optional, verifiers_enabled, swarm_schedule, limits, gate_mode, capabilities, schedule,
 						created_at, started_at, report_template
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					id,
@@ -841,6 +848,7 @@ export class EngineStore {
 					JSON.stringify(presetIds),
 					presetOptional ? 1 : 0,
 					verifiersEnabled ? 1 : 0,
+					input.swarmSchedule ? JSON.stringify(input.swarmSchedule) : null,
 					JSON.stringify(input.limits),
 					input.gateMode,
 					JSON.stringify(capabilities),
@@ -2552,6 +2560,7 @@ function engineFromRow(
 		presetIds: parseJson(row.preset_ids, []) as string[],
 		presetOptional: row.preset_optional !== 0,
 		verifiersEnabled: row.verifiers_enabled !== 0,
+		swarmSchedule: parseSwarmSchedule(row.swarm_schedule),
 		limits: parseJson(row.limits, null) as unknown as SentinelEngineLimits,
 		gateMode: gateModeFromRow(row.gate_mode),
 		capabilities: capabilitiesFromRow(row.capabilities),

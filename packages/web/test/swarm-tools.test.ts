@@ -1001,7 +1001,11 @@ describe("blackboard tools", () => {
 	});
 
 	test("reading the whole board returns the roster, assignments, locks, and posts", async () => {
-		const port = trackingPort<SwarmCoordinatorPort>(board());
+		// Compensation off here: this test pins section layout, not the schedule hint.
+		const port = {
+			...trackingPort<SwarmCoordinatorPort>(board()),
+			swarmSchedule: { enabled: false, revisitSeconds: 600 },
+		};
 		const { text, isError } = await call(byName(createSwarmCoordinatorTools(port), "swarm_read_board"), { limit: 5 });
 		expect(port.calls).toEqual([{ name: "readBoard", input: null }]);
 		expect(isError).toBe(false);

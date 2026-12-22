@@ -4646,6 +4646,12 @@ export const EN_MESSAGES: Record<string, string> = {
 	验证者开关格式错误: "Invalid verifier switch",
 	启用独立验证者: "Enable independent verifier",
 	已关闭独立验证者: "Independent verifier off",
+	搁置补偿: "Stale compensation",
+	启用搁置补偿: "Enable stale compensation",
+	已关闭搁置补偿: "Stale compensation off",
+	"搁置阈值（分钟）": "Stale threshold (minutes)",
+	"超过阈值仍未推进的分工会在看板顶部提示并排在前面，帮助协调者优先处理或明确取消。":
+		"Assignments untouched past the threshold are listed first and flagged at the top of the board, so the coordinator can pick them up or cancel them explicitly.",
 	"开启后协调者会添加独立验证者并复核执行者成果；关闭后只添加执行者，分工默认免复核。":
 		"When on, the coordinator adds independent verifiers to review executor artifacts; when off, only executors are added and assignments are review-waived by default.",
 	// 设置 → 网络工具

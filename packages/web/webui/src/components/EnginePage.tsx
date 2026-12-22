@@ -2077,6 +2077,9 @@ export function CreateEngineForm(props: {
 	const [presetOptional, setPresetOptional] = useState(true);
 	/** Independent verifier members/reviews are enabled by default at create time. */
 	const [verifiersEnabled, setVerifiersEnabled] = useState(true);
+	/** Waiting compensation: unsettled assignments older than this window are surfaced first. */
+	const [swarmScheduleEnabled, setSwarmScheduleEnabled] = useState(true);
+	const [swarmRevisitMinutes, setSwarmRevisitMinutes] = useState(10);
 	/** The kind of report the run writes and the template it follows. Nothing is chosen by default. */
 	const [reportChoice, setReportChoice] = useState<ReportTemplateChoice | undefined>();
 	const [concurrency, setConcurrency] = useState(10);
@@ -2258,6 +2261,10 @@ export function CreateEngineForm(props: {
 					presetIds: selectedPresets,
 					presetOptional,
 					verifiersEnabled,
+					swarmSchedule: {
+						enabled: swarmScheduleEnabled,
+						revisitSeconds: Math.round(swarmRevisitMinutes * 60),
+					},
 					limits,
 					gateMode,
 					capabilities: capabilitiesForCreate(capabilities),
@@ -2271,6 +2278,10 @@ export function CreateEngineForm(props: {
 					presetIds: selectedPresets,
 					presetOptional,
 					...(props.securityCheck ? {} : { verifiersEnabled }),
+					swarmSchedule: {
+						enabled: swarmScheduleEnabled,
+						revisitSeconds: Math.round(swarmRevisitMinutes * 60),
+					},
 					limits,
 					gateMode,
 					capabilities: props.securityCheck
@@ -2693,6 +2704,38 @@ export function CreateEngineForm(props: {
 											</Text>
 										</SettingsGroup>
 									) : null}
+								<SettingsGroup
+									title={t("搁置补偿")}
+									note={swarmScheduleEnabled ? t("已开启") : t("已关闭")}
+								>
+									<div className="enginewiz-inline">
+										<Switch
+											aria-label={t("启用搁置补偿")}
+											checked={swarmScheduleEnabled}
+											onChange={(checked) => {
+												setSwarmScheduleEnabled(checked);
+												setFormError(null);
+											}}
+										/>
+										<Text>{swarmScheduleEnabled ? t("启用搁置补偿") : t("已关闭搁置补偿")}</Text>
+									</div>
+									{swarmScheduleEnabled ? (
+										<LimitField label={t("搁置阈值（分钟）")}>
+											<InputNumber
+												min={1}
+												max={60}
+												style={{ width: "100%" }}
+												value={swarmRevisitMinutes}
+												onChange={(value) => setSwarmRevisitMinutes(value ?? 10)}
+											/>
+										</LimitField>
+									) : null}
+									<Text type="secondary" className="enginewiz-hint">
+										{t(
+											"超过阈值仍未推进的分工会在看板顶部提示并排在前面，帮助协调者优先处理或明确取消。",
+										)}
+									</Text>
+								</SettingsGroup>
 									{props.project && !team ? (
 										<SettingsGroup
 											title={getLanguage() === "en" ? "Final report" : "工程总报告"}
