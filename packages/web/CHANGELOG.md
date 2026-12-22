@@ -1,5 +1,11 @@
 # Changelog
 
+## [2.3.11] - 2026-12-22
+
+### Added
+
+- 蜂群分工看板新增「搁置补偿」：`SentinelEngine` 与 `SentinelEngineCreateInput` 增加 `swarmSchedule`（`enabled`、`revisitSeconds`，60–3600 秒，默认开启、600 秒），在建工程的「搁置补偿」卡片里可关闭或改阈值。超过阈值仍未推进的分工在看板顶部单列一条提示并排在前面、行首标 `⚠ 已搁置 N 分钟`，避免协调者一直忽略旧分工。这是读侧提示：不改变 `swarm_assign` 语义，关闭时看板文本与排序恢复原样；旧工程的记录按默认值读取。
+
 ## [Unreleased]
 
 ### Breaking Changes
