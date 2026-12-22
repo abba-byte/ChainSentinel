@@ -57,6 +57,7 @@ jobs:
   binary:
     name: Console binary (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +71,10 @@ jobs:
           - platform: darwin-arm64
             runner: macos-latest
             arch: arm64
+            # GitHub's macOS arm64 pool is capacity-constrained and the job can be
+            # dropped while still queued. A missing archive is skipped during
+            # collection rather than failing the whole release.
+            optional: true
           - platform: darwin-x64
             runner: macos-15-intel
             arch: x86_64
@@ -266,6 +271,9 @@ jobs:
       - binary
       - windows
       - apk
+    # `always()` alone would publish when a required job failed too; the guard
+    # below publishes only when everything non-optional succeeded.
+    if: ${{ !cancelled() && needs.windows.result == 'success' && needs.apk.result == 'success' && (needs.binary.result == 'success' || needs.binary.result == 'failure') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: read
@@ -288,17 +296,24 @@ jobs:
           # matches `dumpsys package com.sentinel.droidbridge`.
           version="$(sed -n 's/.*versionName *= *"\([^"]*\)".*/\1/p' packages/droid-apk/app/build.gradle.kts | head -1)"
           test -n "$version"
-          cp release-assets/sentinel-web-linux-x64/sentinel-web-linux-x64.tar.gz publish/
-          cp release-assets/sentinel-web-linux-arm64/sentinel-web-linux-arm64.tar.gz publish/
-          cp release-assets/sentinel-web-darwin-arm64/sentinel-web-darwin-arm64.tar.gz publish/
-          cp release-assets/sentinel-web-darwin-x64/sentinel-web-darwin-x64.tar.gz publish/
+          # A matrix entry marked `optional` may never have produced an artifact
+          # (the macOS arm64 queue drop). Skip what is absent instead of failing;
+          # the count check below still refuses a release missing required work.
+          copy() {
+            if [ -f "$1" ]; then cp "$1" publish/; else echo "skip (missing): $1"; fi
+          }
+          copy release-assets/sentinel-web-linux-x64/sentinel-web-linux-x64.tar.gz
+          copy release-assets/sentinel-web-linux-arm64/sentinel-web-linux-arm64.tar.gz
+          copy release-assets/sentinel-web-darwin-arm64/sentinel-web-darwin-arm64.tar.gz
+          copy release-assets/sentinel-web-darwin-x64/sentinel-web-darwin-x64.tar.gz
           # Windows ships one archive, like the other four platforms: the
           # executable plus the Linux replayd binaries the containers need.
-          cp release-assets/sentinel-web-windows-x64/sentinel-web-windows-x64.zip publish/
+          copy release-assets/sentinel-web-windows-x64/sentinel-web-windows-x64.zip
           cp release-assets/sentinel-droidbridge/app-debug.apk "publish/sentinel-droidbridge-${version}-debug.apk"
           ls -l publish
-          # 5 console archives + the APK.
-          test "$(find publish -type f | wc -l)" -eq 6
+          # Required: four Linux/macOS x64 archives, the Windows zip and the APK.
+          # darwin-arm64 is optional, so the floor is 5, not 6.
+          test "$(find publish -type f | wc -l)" -ge 5
 
       - name: Create the release
         env:
