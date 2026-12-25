@@ -1,29 +1,4 @@
-# 全链哨兵 Full Chain Sentinel System
-
-**简体中文** | [English](README.en.md) · **版本 2.3.11**
-
-知攻善防实验室出品，基于 [pi](https://github.com/earendil-works/pi) 的授权渗透测试 Agent。通过中英文 Web 控制台，统一管理 Web、小程序与移动端测试、项目环境、审批和证据。
-
-> **仅用于已获得书面授权的目标。** 自动执行模式可运行任意命令，使用者须自行承担操作后果。使用前请阅读[授权声明与安全边界](docs/security.md)。
-
-[交流群](#community) · [快速开始](#quick-start) · [核心能力](#capabilities) · [MCP 使用教程](docs/mcp.md) · [常见问题 Q&A](#faq) · [文档导航](#documentation) · [许可](#license)
-
-<a id="community"></a>
-
-## 全链哨兵交流群
-
-加入交流群请在打招呼内容中备注 **「全链哨兵」**。
-
-<p>
-  <img src="images/community-contact-1.png" width="260" alt="全链哨兵交流群入口一" />
-  <img src="images/community-contact-2.png" width="260" alt="全链哨兵交流群入口二" />
-</p>
-
-[社区说明与致谢](docs/community.md)
-
----
-
-<a id="quick-start"></a>
+# ChainSentinel
 
 ## 快速开始
 
