@@ -132,6 +132,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		name: string;
 		role: "executor" | "verifier";
 		poolRole?: SentinelSwarmPoolRole | null;
+		reviewQuorum?: number | null;
 		groupName?: string | null;
 		presetId?: string | null;
 		workspace?: string | null;
@@ -144,11 +145,17 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		member: string;
 		poolRole: SentinelSwarmPoolRole;
 	}): MaybePromise<{ member?: SentinelSwarmMember; error?: string }>;
+	/** Set a verifier member's default N-of-M quorum for the assignments it reviews. */
+	setReviewQuorum?(input: {
+		member: string;
+		quorum: number;
+	}): MaybePromise<{ member?: SentinelSwarmMember; error?: string }>;
 	spawnGroup(input: {
 		members: Array<{
 			name: string;
 			role: "executor" | "verifier";
 			poolRole?: SentinelSwarmPoolRole | null;
+			reviewQuorum?: number | null;
 			groupName?: string | null;
 			presetId?: string | null;
 			workspace?: string | null;
@@ -168,6 +175,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 			criteria: string[];
 			requiresReview: boolean;
 			dependsOn?: string[];
+			reviewQuorum?: number | null;
 			exclusiveResources?: string[];
 		}>;
 	}): MaybePromise<{
@@ -194,6 +202,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		sourceArtifactId?: string | null;
 		sourceReviewId?: string | null;
 		dependsOn?: string[];
+		reviewQuorum?: number | null;
 	}): MaybePromise<{ assignment?: SentinelSwarmAssignment; post?: SentinelSwarmPost; error?: string }>;
 	createObject(input: {
 		kind?: string;
@@ -218,6 +227,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		criteria?: string[];
 		requiresReview?: boolean;
 		dependsOn?: string[];
+		reviewQuorum?: number;
 		cancelReason?: string;
 	}): MaybePromise<{ assignment?: SentinelSwarmAssignment; error?: string }>;
 	readSubmissionInput(input: { section?: string; offset?: number; limit?: number; ruleId?: string }): string;
@@ -341,6 +351,8 @@ export interface SwarmExecutorPort extends SwarmDerivePort {
 export interface SwarmVerifierPort extends SwarmDerivePort {
 	submitReview(input: {
 		artifactId: string;
+		/** Ballot for N-of-M voting; omitted is derived from `verdict`. */
+		vote?: "approve" | "rework" | "insufficient";
 		verdict: SentinelSwarmReviewVerdict;
 		summary: string;
 		issues: string[];
@@ -619,6 +631,14 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 						"Optional Explorer-Worker-Validator pool profile. Executors default to worker; verifiers are validator. Explorer is for recon/enumeration work and can be switched later.",
 				}),
 			),
+			review_quorum: Type.Optional(
+				Type.Integer({
+					minimum: 1,
+					maximum: 8,
+					description:
+						"Verifier only: default approve votes this verifier's assignments need before passing (1-8, default 1).",
+				}),
+			),
 			group: Type.Optional(
 				Type.String({
 					maxLength: 48,
@@ -671,6 +691,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				name: params.name,
 				role: params.role,
 				...(params.pool_role ? { poolRole: params.pool_role } : {}),
+				...(params.review_quorum ? { reviewQuorum: params.review_quorum } : {}),
 				groupName: params.group ?? null,
 				presetId: params.preset?.trim() || null,
 				workspace: explicitWorkspace ?? (workspaceSource ? params.name.trim() : null),
@@ -774,6 +795,9 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 							description: "Optional pool profile: explorer, worker, or validator (default by role).",
 						}),
 					),
+					review_quorum: Type.Optional(
+						Type.Integer({ minimum: 1, maximum: 8, description: "Verifier only: default N-of-M quorum (1-8)." }),
+					),
 					group: Type.Optional(
 						Type.String({ maxLength: 48, description: "Optional group handle for this member." }),
 					),
@@ -840,6 +864,13 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 									"Optional prerequisite assignment ids. An id may refer to an existing assignment or one created earlier in this same batch order; the dependent owner is not woken until the prerequisites settle.",
 							}),
 						),
+						review_quorum: Type.Optional(
+							Type.Integer({
+								minimum: 1,
+								maximum: 8,
+								description: "Approve votes required (1-8); omitted uses the verifier's quorum.",
+							}),
+						),
 					}),
 					{
 						maxItems: 32,
@@ -904,6 +935,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 					name: member.name,
 					role,
 					...(member.pool_role ? { poolRole: member.pool_role } : {}),
+					...(member.review_quorum ? { reviewQuorum: member.review_quorum } : {}),
 					groupName: member.group?.trim() || params.group?.trim() || null,
 					presetId: member.preset?.trim() || params.preset?.trim() || null,
 					workspace: explicitWorkspace ?? autoWorkspace,
@@ -941,7 +973,8 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				}
 				const criteria = (task.criteria ?? []).map((item) => item.trim()).filter(Boolean);
 				tasks.push({
-					dependsOn: task.depends_on,
+					...(task.depends_on !== undefined ? { dependsOn: task.depends_on } : {}),
+					...(task.review_quorum !== undefined ? { reviewQuorum: task.review_quorum } : {}),
 					title,
 					objective,
 					owner,
@@ -1090,6 +1123,14 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 						"Optional prerequisite assignment ids that must settle successfully (approved, or submitted without review) before this assignment is ready. Cycles and unknown ids are rejected.",
 				}),
 			),
+			review_quorum: Type.Optional(
+				Type.Integer({
+					minimum: 1,
+					maximum: 8,
+					description:
+						"Approve votes required before this assignment passes (1-8); omitted uses the verifier's quorum.",
+				}),
+			),
 		}),
 		async execute(_id, params): Promise<AgentToolResult> {
 			port.toolCalled?.();
@@ -1107,7 +1148,8 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				exclusiveResources: params.exclusive_resources,
 				sourceArtifactId: params.source_artifact_id?.trim() || null,
 				sourceReviewId: params.source_review_id?.trim() || null,
-				dependsOn: params.depends_on,
+				...(params.depends_on !== undefined ? { dependsOn: params.depends_on } : {}),
+				...(params.review_quorum !== undefined ? { reviewQuorum: params.review_quorum } : {}),
 			});
 			if (res.error || !res.assignment) {
 				return {
@@ -1162,6 +1204,14 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 						"Replace this assignment's prerequisite assignment ids (task DAG edges). Cycles and unknown ids are rejected.",
 				}),
 			),
+			review_quorum: Type.Optional(
+				Type.Integer({
+					minimum: 0,
+					maximum: 8,
+					description:
+						"Approve votes required before this assignment passes, 1-8; 0 clears it and falls back to the verifier member's quorum (default 1).",
+				}),
+			),
 		}),
 		async execute(_id, params): Promise<AgentToolResult> {
 			port.toolCalled?.();
@@ -1176,7 +1226,8 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				scopeRules: params.scope_rules,
 				criteria: params.criteria,
 				requiresReview: verifiersEnabled ? params.requires_review : false,
-				dependsOn: params.depends_on,
+				...(params.depends_on !== undefined ? { dependsOn: params.depends_on } : {}),
+				...(params.review_quorum !== undefined ? { reviewQuorum: params.review_quorum } : {}),
 				cancelReason: params.cancel_reason?.trim() || undefined,
 			});
 			if (res.error || !res.assignment) {
@@ -1187,7 +1238,50 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				};
 			}
 			return {
-				content: [{ type: "text", text: `已更新分工 ${res.assignment.id}（状态：${res.assignment.status}）。` }],
+				content: [
+					{
+						type: "text",
+						text: `已更新分工 ${res.assignment.id}（状态：${res.assignment.status}${res.assignment.reviewQuorum ? `，复核法定 ${res.assignment.reviewQuorum} 票` : ""}）。`,
+					},
+				],
+				details: undefined,
+			};
+		},
+	});
+
+	const setReviewQuorum = defineTool({
+		name: "swarm_set_review_quorum",
+		label: "Set verifier quorum",
+		description:
+			"Set a verifier member's default N-of-M quorum for the assignments it reviews: from 1 to 8 approvals before an artifact passes. Assignments with their own review_quorum override this; any rework or insufficient-evidence ballot still vetoes approval on that version.",
+		parameters: Type.Object({
+			member: Type.String({ minLength: 1, description: "Verifier member name/handle or id." }),
+			quorum: Type.Integer({ minimum: 1, maximum: 8, description: "Approve votes required (1-8)." }),
+		}),
+		async execute(_id, params): Promise<AgentToolResult> {
+			port.toolCalled?.();
+			if (!port.setReviewQuorum) {
+				return {
+					content: [{ type: "text", text: "设置复核法定票数失败：当前运行时不支持" }],
+					details: undefined,
+					isError: true,
+				};
+			}
+			const res = await port.setReviewQuorum({ member: params.member, quorum: params.quorum });
+			if (res.error || !res.member) {
+				return {
+					content: [{ type: "text", text: `设置复核法定票数失败：${res.error ?? "未知错误"}` }],
+					details: undefined,
+					isError: true,
+				};
+			}
+			return {
+				content: [
+					{
+						type: "text",
+						text: `已将验证者 @${res.member.name} 的默认复核法定票数设为 ${res.member.reviewQuorum ?? 1}（分工可用 review_quorum 覆盖）。`,
+					},
+				],
 				details: undefined,
 			};
 		},
@@ -1688,6 +1782,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 		assign,
 		updateAssignment,
 		setPoolRole,
+		setReviewQuorum,
 		objectTool,
 		readInput,
 		pause,
@@ -2452,6 +2547,10 @@ export function createSwarmVerifierTools(port: SwarmVerifierPort): ToolDefinitio
 			"Submit an independent verification verdict bound to one exact artifact version after inspecting raw evidence (requests/responses, command outputs, source locations, or vuln-vs-fixed comparison). Self-review is forbidden by runtime.",
 		parameters: Type.Object({
 			artifact_id: Type.String({ minLength: 1, description: "Exact artifact id being reviewed." }),
+			vote: Type.Union([Type.Literal("approve"), Type.Literal("rework"), Type.Literal("insufficient")], {
+				description:
+					"Your ballot in N-of-M voting. For a single verifier it equals the verdict; with several verifiers, approvals count toward the quorum and any rework/insufficient ballot vetoes approval on this version.",
+			}),
 			verdict: Type.Union([
 				Type.Literal("approved"),
 				Type.Literal("rework_required"),
@@ -2468,6 +2567,7 @@ export function createSwarmVerifierTools(port: SwarmVerifierPort): ToolDefinitio
 		async execute(_id, params): Promise<AgentToolResult> {
 			const res = await port.submitReview({
 				artifactId: params.artifact_id.trim(),
+				vote: params.vote,
 				verdict: params.verdict,
 				summary: params.summary.trim(),
 				issues: (params.issues ?? []).map((item) => item.trim()).filter(Boolean),

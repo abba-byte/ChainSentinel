@@ -43,6 +43,7 @@ import type {
 	SentinelSwarmMember,
 	SentinelSwarmPost,
 } from "../src/protocol.ts";
+import { reasoningTracePath } from "../src/reasoning-trace.ts";
 import { engineWorkspaceSegment, type MemberSessionOptions } from "../src/sentinel-session.ts";
 import { EXECUTOR_APPEND_PROMPT, SwarmMemberTurnRunner, VERIFIER_APPEND_PROMPT } from "../src/swarm-member-runner.ts";
 import { createSwarmCoordinatorTools, type SwarmCoordinatorPort } from "../src/swarm-tools.ts";
@@ -197,6 +198,7 @@ interface EngineLiveInternals {
 /** Exercise the real scheduler and store without a provider. */
 interface ManagerInternals {
 	store: EngineStore;
+	agentDir: string;
 	live: Map<string, EngineLiveInternals>;
 	coordinatorPort(entry: EngineLiveInternals): SwarmCoordinatorPort;
 	checkQuietTeam(entry: EngineLiveInternals, lifecycle: number): void;
@@ -3892,5 +3894,172 @@ describe("task DAG, dynamic pool roles and the attack chain", () => {
 		const view = await h.use(run, "auditor", "attack_chain_view", {});
 		expect(view.text).toContain("已确认 1");
 		expect(view.text).toContain("call-1");
+	});
+});
+
+describe("N-of-M review quorum and reasoning trace", () => {
+	async function twoVerifiers(h: Harness, run: Run) {
+		await addWaiting(h, run, "web");
+		await addWaiting(h, run, "v1", "verifier");
+		await addWaiting(h, run, "v2", "verifier");
+		const sets = await call(toolNamed(h.tools(run), "swarm_set_review_quorum"), { member: "v1", quorum: 2 });
+		expect(sets.isError).toBe(false);
+		const assigned = await call(toolNamed(h.tools(run), "swarm_assign"), {
+			title: "双人复核",
+			objective: "验证越权",
+			owner: "web",
+			verifier: "v1",
+			requires_review: true,
+		});
+		expect(assigned.isError).toBe(false);
+		const assignment = h.board(run).assignments[0];
+		if (!assignment) throw new Error("Missing assignment");
+		const submitted = await h.use(run, "web", "swarm_submit_artifact", {
+			assignment_id: assignment.id,
+			summary: "越权确认",
+			conclusion: "已复现",
+			evidence_refs: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+			kind: "finding",
+		});
+		expect(submitted.isError).toBe(false);
+		await h.settle(run, "web");
+		const artifact = h.board(run).artifacts[0];
+		if (!artifact) throw new Error("Missing artifact");
+		return { assignment, artifact };
+	}
+
+	test("one approval is not enough at quorum 2, and the second approval settles it", async () => {
+		const h = await setup();
+		const run = h.first;
+		const { assignment, artifact } = await twoVerifiers(h, run);
+		const first = await h.use(run, "v1", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			vote: "approve",
+			verdict: "approved",
+			summary: "第一条证据成立",
+			issues: [],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+		});
+		expect(first.isError).toBe(false);
+		const waiting = h.board(run).assignments.find((item) => item.id === assignment.id);
+		expect(waiting?.status).not.toBe("approved");
+		const second = await h.use(run, "v2", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			vote: "approve",
+			verdict: "approved",
+			summary: "独立复核也成立",
+			issues: [],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+		});
+		expect(second.isError).toBe(false);
+		const approved = h.board(run).assignments.find((item) => item.id === assignment.id);
+		expect(approved?.status).toBe("approved");
+		expect(h.board(run).reviews.map((item) => item.vote)).toEqual(["approve", "approve"]);
+	});
+
+	test("raising the quorum reopens an approved assignment until the new quorum is met", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "web");
+		await addWaiting(h, run, "v1", "verifier");
+		await addWaiting(h, run, "v2", "verifier");
+		const assigned = await call(toolNamed(h.tools(run), "swarm_assign"), {
+			title: "单审通过",
+			objective: "验证越权",
+			owner: "web",
+			verifier: "v1",
+			requires_review: true,
+		});
+		expect(assigned.isError).toBe(false);
+		const assignment = h.board(run).assignments[0];
+		if (!assignment) throw new Error("Missing assignment");
+		await h.use(run, "web", "swarm_submit_artifact", {
+			assignment_id: assignment.id,
+			summary: "越权确认",
+			conclusion: "已复现",
+			evidence_refs: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+			kind: "finding",
+		});
+		await h.settle(run, "web");
+		const artifact = h.board(run).artifacts[0];
+		if (!artifact) throw new Error("Missing artifact");
+		await h.use(run, "v1", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			vote: "approve",
+			verdict: "approved",
+			summary: "成立",
+			issues: [],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+		});
+		expect(h.board(run).assignments.find((item) => item.id === assignment.id)?.status).toBe("approved");
+		// Raising the quorum re-opens the decision; a second approval settles it.
+		const raised = await call(toolNamed(h.tools(run), "swarm_update_assignment"), {
+			assignment_id: assignment.id,
+			review_quorum: 2,
+		});
+		expect(raised.isError).toBe(false);
+		expect(h.board(run).assignments.find((item) => item.id === assignment.id)?.status).toBe("submitted");
+		await h.use(run, "v2", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			vote: "approve",
+			verdict: "approved",
+			summary: "独立复核成立",
+			issues: [],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+		});
+		expect(h.board(run).assignments.find((item) => item.id === assignment.id)?.status).toBe("approved");
+	});
+
+	test("a rework ballot still vetoes at quorum 2", async () => {
+		const h = await setup();
+		const run = h.first;
+		const { assignment, artifact } = await twoVerifiers(h, run);
+		await h.use(run, "v1", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			vote: "approve",
+			verdict: "approved",
+			summary: "成立",
+			issues: [],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+		});
+		await h.use(run, "v2", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			vote: "rework",
+			verdict: "rework_required",
+			summary: "响应与请求不一致",
+			issues: ["换一条真实响应"],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/idor.txt", label: "响应" }],
+		});
+		expect(h.board(run).assignments.find((item) => item.id === assignment.id)?.status).toBe("rework_required");
+	});
+
+	test("the reasoning trace records posts, assignments, reviews and role changes", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "recon");
+		const assigned = await call(toolNamed(h.tools(run), "swarm_assign"), {
+			title: "侦察",
+			objective: "枚举",
+			owner: "recon",
+			requires_review: false,
+		});
+		expect(assigned.isError).toBe(false);
+		await h.settle(run, "recon");
+		const switched = await call(toolNamed(h.tools(run), "swarm_set_pool_role"), {
+			member: "recon",
+			pool_role: "explorer",
+		});
+		expect(switched.isError).toBe(false);
+		await h.use(run, "recon", "swarm_post", { body: "入口已枚举" });
+		await drain();
+		const traceFile = reasoningTracePath(h.internals.agentDir, run.engineId);
+		expect(existsSync(traceFile)).toBe(true);
+		const kinds = readFileSync(traceFile, "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => (JSON.parse(line) as { kind: string }).kind);
+		expect(kinds).toContain("assignment");
+		expect(kinds).toContain("post");
+		expect(kinds).toContain("other");
 	});
 });

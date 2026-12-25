@@ -57,6 +57,26 @@ test("what a member wrote is shown as it was written, never as markup", () => {
 	expect(html).not.toContain("<img src=x");
 });
 
+test("a post carries its credibility tag so a guess is never read as a fact", () => {
+	const html = renderToStaticMarkup(
+		<SwarmBoardView
+			posts={[
+				post(1, { credibility: "conjecture", body: "后台似乎可以弱口令登录" }),
+				post(2, { credibility: "evidence_bound" }),
+				post(3, { credibility: "verified", authorRole: "system" }),
+			]}
+			assignments={[]}
+			artifacts={[]}
+			reviews={[]}
+			highlightSeq={null}
+			onOpenAssignment={() => {}}
+		/>,
+	);
+	expect(html).toContain("猜想·未验证");
+	expect(html).toContain("证据绑定");
+	expect(html).toContain("已验证/权威");
+});
+
 test("a board with nothing on it yet says what it is waiting for", () => {
 	expect(render([])).toContain("黑板暂无消息");
 });

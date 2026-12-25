@@ -199,6 +199,7 @@ import {
 	type SwarmLocalBoardPort,
 	type SwarmLocalBoardResult,
 } from "./swarm-tools.ts";
+import { tallyReviewVotes } from "./swarm-trust.ts";
 
 type LiveSession = Awaited<ReturnType<typeof createAgentSession>>["session"];
 
@@ -499,6 +500,7 @@ export class EngineManager {
 	boardSnapshot(engineId: string): SentinelSwarmBoardSnapshot {
 		const engine = this.store.getEngine(engineId);
 		const outputs = engine ? this.hooks.engineOutputs?.(engine) : undefined;
+		const attackChain = engine ? this.store.getAttackChain(engineId) : undefined;
 		return {
 			engineId,
 			posts: this.store.listPosts(engineId, { limit: 1000 }),
@@ -506,6 +508,7 @@ export class EngineManager {
 			locks: this.store.listResourceLocks(engineId),
 			vulns: outputs?.vulns ?? [],
 			assets: outputs?.assets ?? [],
+			...(attackChain && attackChain.branches.length > 0 ? { attackChain } : {}),
 		};
 	}
 
@@ -4484,6 +4487,7 @@ export class EngineManager {
 			sourceArtifactId?: string | null;
 			sourceReviewId?: string | null;
 			dependsOn?: string[];
+			reviewQuorum?: number | null;
 		}): {
 			assignment: SentinelSwarmAssignment;
 			post: SentinelSwarmPost;
@@ -4507,6 +4511,7 @@ export class EngineManager {
 					sourceArtifactId: input.sourceArtifactId ?? null,
 					sourceReviewId: input.sourceReviewId ?? null,
 					dependsOn: input.dependsOn,
+					reviewQuorum: input.reviewQuorum ?? null,
 				});
 				const claimedKeys: string[] = [];
 				for (const rawKey of input.exclusiveResources ?? []) {
@@ -4663,6 +4668,9 @@ export class EngineManager {
 				this.hooks.onPost(entry.engine.id, post);
 			}
 			this.hooks.onChange(entry.engine);
+			// A newly reachable quorum (e.g. the coordinator adding a second verifier)
+			// is re-checked here, so pending ballots resolve without another review.
+			this.settleQuorumReadyArtifacts(entry);
 		};
 
 		return {
@@ -4739,6 +4747,7 @@ export class EngineManager {
 						presetId: choice.preset?.id ?? null,
 						presetName: choice.preset?.name ?? null,
 						workspace: workspaceSlug,
+						reviewQuorum: input.reviewQuorum ?? null,
 						poolRole:
 							input.poolRole &&
 							(input.poolRole === "validator" ? input.role === "verifier" : input.role === "executor")
@@ -4787,6 +4796,7 @@ export class EngineManager {
 					handle: string;
 					role: "executor" | "verifier";
 					poolRole: SentinelSwarmPoolRole | null;
+					reviewQuorum: number | null;
 					groupName: string | null;
 					presetId: string | null;
 					presetName: string | null;
@@ -4855,6 +4865,7 @@ export class EngineManager {
 						name: parsed.name,
 						handle: parsed.handle,
 						role: spec.role,
+						reviewQuorum: spec.reviewQuorum ?? null,
 						poolRole:
 							spec.poolRole &&
 							(spec.poolRole === "validator" ? spec.role === "verifier" : spec.role === "executor")
@@ -4903,6 +4914,7 @@ export class EngineManager {
 					requiresReview: boolean;
 					exclusiveResources?: string[];
 					dependsOn?: string[];
+					reviewQuorum?: number | null;
 				};
 				const preparedTasks: PreparedTask[] = [];
 				for (const [index, task] of input.tasks.entries()) {
@@ -4991,6 +5003,7 @@ export class EngineManager {
 						requiresReview: verifiersEnabled ? task.requiresReview : false,
 						exclusiveResources: task.exclusiveResources,
 						dependsOn: task.dependsOn,
+						reviewQuorum: task.reviewQuorum ?? null,
 					});
 				}
 				const err = await this.ensureExecution(entry, lifecycle);
@@ -5033,6 +5046,7 @@ export class EngineManager {
 								name: plan.name,
 								handle: plan.handle,
 								poolRole: plan.poolRole,
+								reviewQuorum: plan.reviewQuorum,
 								groupName: plan.groupName,
 								presetId: plan.presetId,
 								presetName: plan.presetName,
@@ -5125,6 +5139,7 @@ export class EngineManager {
 									requiresReview: verifiersEnabled ? task.requiresReview : false,
 									exclusiveResources: task.exclusiveResources,
 									dependsOn: task.dependsOn,
+									reviewQuorum: task.reviewQuorum ?? null,
 								});
 							} catch (error) {
 								throw new Error(`第 ${task.index + 1} 项任务「${task.title}」创建失败：${errorText(error)}`);
@@ -5315,6 +5330,7 @@ export class EngineManager {
 						sourceArtifactId,
 						sourceReviewId,
 						dependsOn: input.dependsOn,
+						reviewQuorum: input.reviewQuorum ?? null,
 					});
 				} catch (error) {
 					return { error: errorText(error) };
@@ -5374,6 +5390,27 @@ export class EngineManager {
 					data: { memberId: member.id },
 				});
 				return updated ? { member: updated } : { error: "角色池更新读取失败" };
+			},
+			setReviewQuorum: async (input) => {
+				const err = await this.ensureExecution(entry, lifecycle);
+				if (err) return { error: err };
+				const member = this.findMember(entry.engine.id, input.member);
+				if (!member) return { error: `成员「${input.member}」不存在` };
+				if (member.role !== "verifier")
+					return { error: `成员 @${member.name} 不是验证者，只有验证者拥有复核法定票数` };
+				if (member.status === "removed") return { error: `成员 @${member.name} 已被移除` };
+				const quorum = Math.min(8, Math.max(1, Math.floor(input.quorum)));
+				const updated = this.store.updateMember(member.id, { reviewQuorum: quorum });
+				entry.engine = this.store.getEngine(entry.engine.id) ?? entry.engine;
+				this.hooks.onChange(entry.engine);
+				this.trace(entry, {
+					kind: "other",
+					actor: { role: "coordinator", name: coordinator().name },
+					summary: `验证者 @${member.name} 复核法定票数设为 ${quorum}`,
+					decision: String(quorum),
+					data: { memberId: member.id },
+				});
+				return updated ? { member: updated } : { error: "读取成员失败" };
 			},
 			updateAssignment: async (input) => {
 				const existing = this.store.getAssignment(input.assignmentId);
@@ -5437,6 +5474,12 @@ export class EngineManager {
 				if (input.criteria !== undefined) patch.criteria = input.criteria;
 				if (input.requiresReview !== undefined)
 					patch.requiresReview = verifiersEnabled ? input.requiresReview : false;
+				if (input.reviewQuorum !== undefined) {
+					if (input.reviewQuorum !== 0 && (input.reviewQuorum < 1 || input.reviewQuorum > 8)) {
+						return { error: "复核法定票数必须为 1-8，或 0 清除" };
+					}
+					patch.reviewQuorum = input.reviewQuorum;
+				}
 				if (input.dependsOn !== undefined) {
 					const unchecked = input.dependsOn.map((item) => item.trim()).filter(Boolean);
 					const unknown = unchecked.find((id) => !this.store.getAssignment(id));
@@ -5455,6 +5498,7 @@ export class EngineManager {
 					return saved;
 				});
 				if (updated) {
+					const wasApproved = existing.status === "approved";
 					if (nextOwnerForLocks && this.localBoardEnabled(entry.engine)) {
 						const defaults = localBoardDefaultsForAssignment(updated, nextOwnerForLocks.name);
 						this.store.copyLocalBoardForAssignment({
@@ -5477,6 +5521,16 @@ export class EngineManager {
 						explicitMentions: notifyHandles,
 						assignmentId: updated.id,
 					});
+					// Raising the quorum on an approved assignment reopens it; lowering it
+					// (or any other change) lets a satisfied quorum settle right away.
+					if (
+						updated.status === "approved" &&
+						Number(updated.reviewQuorum ?? 0) > this.store.reviewQuorumFor(existing)
+					) {
+						this.store.updateAssignment(updated.id, { status: "submitted" });
+					} else if (wasApproved) {
+						this.settleQuorumReadyArtifacts(entry);
+					}
 					this.schedule();
 				}
 				return { assignment: updated };
@@ -5998,8 +6052,66 @@ export class EngineManager {
 		} else this.store.requeueDeliveries(ids);
 	}
 
+	/**
+	 * Deterministic quorum settlement: an artifact waiting on a multi-verifier
+	 * quorum passes as soon as its latest version has collected enough approvals,
+	 * no veto, and the assignment still awaits review. Used when the board
+	 * changes the quorum (a verifier joins) rather than on every review.
+	 */
+	private settleQuorumReadyArtifacts(entry: EngineLive): void {
+		try {
+			if (this.disposed || entry.deleting) return;
+			const assignments = this.store.listAssignments(entry.engine.id);
+			const reviews = this.store.listReviews(entry.engine.id);
+			const arts = this.store.listArtifacts(entry.engine.id);
+			let settled = 0;
+			for (const assignment of assignments) {
+				if (assignment.status !== "submitted" && assignment.status !== "in_review") continue;
+				const artifact = assignment.latestArtifactId
+					? arts.find((item) => item.id === assignment.latestArtifactId)
+					: undefined;
+				if (!artifact || artifact.status !== "submitted") continue;
+				const quorum = this.store.reviewQuorumFor(assignment);
+				if (quorum <= 1) continue;
+				const tally = tallyReviewVotes(
+					reviews.filter(
+						(review) => review.artifactId === artifact.id && review.artifactVersion === artifact.version,
+					),
+					{ quorum },
+				);
+				if (tally.consensus !== "approved") continue;
+				const saved = this.store.runInTransaction(() => {
+					this.store.releaseAssignmentLocks(assignment.id);
+					this.store.updateAssignment(assignment.id, { status: "approved" });
+					this.store.updateArtifactStatus(artifact.id, "approved");
+				});
+				void saved;
+				settled += 1;
+				this.trace(entry, {
+					kind: "vote",
+					actor: { role: "system", name: "engine" },
+					summary: `复核法定票数满足（${tally.approve}/${tally.quorum}），${assignment.id}「${assignment.title}」通过`,
+					assignmentId: assignment.id,
+					artifactId: artifact.id,
+					decision: "approved",
+					data: { approve: tally.approve, quorum: tally.quorum },
+				});
+			}
+			if (settled > 0) {
+				entry.engine = this.store.getEngine(entry.engine.id) ?? entry.engine;
+				this.hooks.onChange(entry.engine);
+				this.schedule();
+			}
+		} catch {
+			// Best-effort settlement; the next review or board change retries it.
+		}
+	}
+
 	private rebalanceRolePool(entry: EngineLive): void {
 		try {
+			// A verifier joined, was removed, or changed a quorum: settle what is
+			// already satisfiable before deciding who needs a different profile.
+			this.settleQuorumReadyArtifacts(entry);
 			const engine = this.store.getEngine(entry.engine.id) ?? entry.engine;
 			if (engine.status !== "running" || engine.verifiersEnabled === false) return;
 			const members = this.store.listMembers(engine.id);

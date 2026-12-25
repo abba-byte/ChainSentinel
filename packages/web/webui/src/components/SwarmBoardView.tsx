@@ -4,6 +4,7 @@ import { t } from "../i18n.ts";
 import {
 	artifactKindMeta,
 	artifactStatusLabel,
+	CREDIBILITY_META,
 	artifactTone,
 	assignmentKindLabel,
 	assignmentStatusLabel,
@@ -219,6 +220,11 @@ export const SwarmBoardView = memo(function SwarmBoardView({
 											<Tag bordered={false} color={kindMeta.color}>
 												{t(kindMeta.label)}
 											</Tag>
+											{post.credibility && (
+												<Tag color={CREDIBILITY_META[post.credibility].color}>
+													{t(CREDIBILITY_META[post.credibility].label)}
+												</Tag>
+											)}
 											<span className="swarm-post__seq">#{post.seq}</span>
 										</span>
 										<Text type="secondary" className="swarm-post__time">

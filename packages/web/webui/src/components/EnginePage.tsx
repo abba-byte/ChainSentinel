@@ -83,6 +83,7 @@ import {
 import { SecurityCheckCredentials } from "./SecurityCheckCredentials.tsx";
 import { EngineTabs, SecurityCheckRules } from "./SecurityChecksPage.tsx";
 import { SwarmArtifactDrawer } from "./SwarmArtifactDrawer.tsx";
+import { SwarmAttackChainView } from "./SwarmAttackChainView.tsx";
 import { SwarmBoardView } from "./SwarmBoardView.tsx";
 import { SwarmCanvas } from "./SwarmCanvas.tsx";
 import { SwarmLocalBoardDrawer } from "./SwarmLocalBoardDrawer.tsx";
@@ -817,6 +818,16 @@ export function EnginePage(props: EnginePageProps) {
 												reviews={board.reviews}
 												highlightSeq={highlightSeq}
 												onOpenAssignment={openAssignment}
+											/>
+										),
+									},
+									{
+										key: "chain",
+										label: t("攻击链 ({count})", { count: boardSnapshot?.attackChain?.nodes.length ?? 0 }),
+										children: (
+											<SwarmAttackChainView
+												active={workspaceTab === "chain"}
+												graph={boardSnapshot?.attackChain}
 											/>
 										),
 									},

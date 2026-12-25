@@ -1877,6 +1877,8 @@ export interface SentinelSwarmMember {
 	role: SentinelSwarmMemberRole;
 	/** Dynamic role-pool profile; absent reads as the default for `role`. */
 	poolRole?: SentinelSwarmPoolRole | null;
+	/** N-of-M quorum for assignments that reuse this member as verifier; absent/0 means the assignment's own setting (default 1). */
+	reviewQuorum?: number | null;
 	/** Display name shown on the board and in @mentions. */
 	name: string;
 	/** Case-insensitive normalized mention handle, unique inside the engine. */
@@ -2030,6 +2032,8 @@ export interface SentinelSwarmAssignment {
 	sourceReviewId: string | null;
 	/** Assignments that must settle successfully before this one is ready to start (task DAG edges). */
 	dependsOn?: string[];
+	/** Approve votes required before the assignment passes; 0/absent means the verifier member's quorum, else 1. */
+	reviewQuorum?: number;
 	status: SentinelSwarmAssignmentStatus;
 	latestArtifactId: string | null;
 	latestReviewId: string | null;
@@ -2069,6 +2073,9 @@ export interface SentinelSwarmArtifact {
 /** Outcome of an independent verifier review. */
 export type SentinelSwarmReviewVerdict = "approved" | "rework_required" | "insufficient_evidence";
 
+/** One verifier's ballot: approve, rework, or abstain for insufficient evidence. */
+export type SentinelSwarmReviewVote = "approve" | "rework" | "insufficient";
+
 /** Independent review bound to one exact artifact version. */
 export interface SentinelSwarmReview {
 	id: string;
@@ -2079,6 +2086,8 @@ export interface SentinelSwarmReview {
 	verifierMemberId: string;
 	verifierName: string;
 	verdict: SentinelSwarmReviewVerdict;
+	/** Ballot this review casts for N-of-M voting; `verdict` is the combination of all ballots so far. */
+	vote?: SentinelSwarmReviewVote;
 	summary: string;
 	issues: string[];
 	checkedEvidence: SentinelSwarmEvidenceRef[];
@@ -2142,6 +2151,63 @@ export interface SentinelSwarmAssetOutput {
 }
 
 /** Full blackboard state loaded when opening a Swarm engineering run. */
+/** Structured attack-chain node, grouped by kill-chain stage on a branch. */
+export interface SentinelAttackChainNode {
+	id: string;
+	engineId: string;
+	branchId: string;
+	stage: string;
+	title: string;
+	hypothesis: string;
+	status: "hypothesis" | "verified" | "refuted";
+	evidenceRefs: SentinelSwarmEvidenceRef[];
+	toolCallId: string | null;
+	parentIds: string[];
+	originBranchId: string;
+	createdBy: string;
+	verifiedBy: string | null;
+	verifiedAt: number | null;
+	refuteReason: string | null;
+	createdAt: number;
+	updatedAt: number;
+}
+
+/** One exploration branch of the attack-chain DAG. */
+export interface SentinelAttackChainBranch {
+	id: string;
+	engineId: string;
+	name: string;
+	status: "active" | "merged" | "abandoned";
+	parentBranchId: string | null;
+	mergedIntoBranchId: string | null;
+	createdBy: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+/** One evaluated stage checkpoint on a branch. */
+export interface SentinelAttackChainCheckpoint {
+	id: string;
+	engineId: string;
+	branchId: string;
+	stage: string;
+	passed: boolean;
+	verifiedNodeIds: string[];
+	missing: string[];
+	createdBy: string;
+	createdAt: number;
+}
+
+/** The engine's attack-chain DAG as returned to the console. */
+export interface SentinelAttackChainGraph {
+	engineId: string;
+	branches: SentinelAttackChainBranch[];
+	nodes: SentinelAttackChainNode[];
+	checkpoints: SentinelAttackChainCheckpoint[];
+	revision: number;
+	updatedAt: number;
+}
+
 export interface SentinelSwarmBoardSnapshot {
 	engineId: string;
 	posts: SentinelSwarmPost[];
@@ -2151,6 +2217,8 @@ export interface SentinelSwarmBoardSnapshot {
 	vulns: SentinelVulnSummary[];
 	/** Assets this run's members reported or tested, with their member attribution. */
 	assets: SentinelSwarmAssetOutput[];
+	/** Structured attack-chain DAG; absent until a member records the first hypothesis. */
+	attackChain?: SentinelAttackChainGraph;
 }
 
 /**

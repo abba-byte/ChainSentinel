@@ -8810,6 +8810,249 @@
 				}
 			}
 		},
+		"SentinelAttackChainBranch": {
+			"type": "object",
+			"description": "One exploration branch of the attack-chain DAG.",
+			"properties": {
+				"createdAt": {
+					"type": "number"
+				},
+				"createdBy": {
+					"type": "string"
+				},
+				"engineId": {
+					"type": "string"
+				},
+				"id": {
+					"type": "string"
+				},
+				"mergedIntoBranchId": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"name": {
+					"type": "string"
+				},
+				"parentBranchId": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"status": {
+					"enum": [
+						"active",
+						"merged",
+						"abandoned"
+					]
+				},
+				"updatedAt": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"id",
+				"engineId",
+				"name",
+				"status",
+				"parentBranchId",
+				"mergedIntoBranchId",
+				"createdBy",
+				"createdAt",
+				"updatedAt"
+			]
+		},
+		"SentinelAttackChainCheckpoint": {
+			"type": "object",
+			"description": "One evaluated stage checkpoint on a branch.",
+			"properties": {
+				"branchId": {
+					"type": "string"
+				},
+				"createdAt": {
+					"type": "number"
+				},
+				"createdBy": {
+					"type": "string"
+				},
+				"engineId": {
+					"type": "string"
+				},
+				"id": {
+					"type": "string"
+				},
+				"missing": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"passed": {
+					"type": "boolean"
+				},
+				"stage": {
+					"type": "string"
+				},
+				"verifiedNodeIds": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				}
+			},
+			"required": [
+				"id",
+				"engineId",
+				"branchId",
+				"stage",
+				"passed",
+				"verifiedNodeIds",
+				"missing",
+				"createdBy",
+				"createdAt"
+			]
+		},
+		"SentinelAttackChainGraph": {
+			"type": "object",
+			"description": "The engine's attack-chain DAG as returned to the console.",
+			"properties": {
+				"branches": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SentinelAttackChainBranch"
+					}
+				},
+				"checkpoints": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SentinelAttackChainCheckpoint"
+					}
+				},
+				"engineId": {
+					"type": "string"
+				},
+				"nodes": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SentinelAttackChainNode"
+					}
+				},
+				"revision": {
+					"type": "number"
+				},
+				"updatedAt": {
+					"type": "number"
+				}
+			},
+			"required": [
+				"engineId",
+				"branches",
+				"nodes",
+				"checkpoints",
+				"revision",
+				"updatedAt"
+			]
+		},
+		"SentinelAttackChainNode": {
+			"type": "object",
+			"description": "Structured attack-chain node, grouped by kill-chain stage on a branch.",
+			"properties": {
+				"branchId": {
+					"type": "string"
+				},
+				"createdAt": {
+					"type": "number"
+				},
+				"createdBy": {
+					"type": "string"
+				},
+				"engineId": {
+					"type": "string"
+				},
+				"evidenceRefs": {
+					"type": "array",
+					"items": {
+						"$ref": "#/$defs/SentinelSwarmEvidenceRef"
+					}
+				},
+				"hypothesis": {
+					"type": "string"
+				},
+				"id": {
+					"type": "string"
+				},
+				"originBranchId": {
+					"type": "string"
+				},
+				"parentIds": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					}
+				},
+				"refuteReason": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"stage": {
+					"type": "string"
+				},
+				"status": {
+					"enum": [
+						"verified",
+						"hypothesis",
+						"refuted"
+					]
+				},
+				"title": {
+					"type": "string"
+				},
+				"toolCallId": {
+					"type": [
+						"string",
+						"null"
+					]
+				},
+				"updatedAt": {
+					"type": "number"
+				},
+				"verifiedAt": {
+					"type": [
+						"number",
+						"null"
+					]
+				},
+				"verifiedBy": {
+					"type": [
+						"string",
+						"null"
+					]
+				}
+			},
+			"required": [
+				"id",
+				"engineId",
+				"branchId",
+				"stage",
+				"title",
+				"hypothesis",
+				"status",
+				"evidenceRefs",
+				"toolCallId",
+				"parentIds",
+				"originBranchId",
+				"createdBy",
+				"verifiedBy",
+				"verifiedAt",
+				"refuteReason",
+				"createdAt",
+				"updatedAt"
+			]
+		},
 		"SentinelBuiltinChannel": {
 			"type": "object",
 			"description": "One channel (provider) in the built-in catalog. The add-model form picks a channel first, then a model inside it, so the operator never needs a model id.",
@@ -17157,6 +17400,13 @@
 						"type": "string"
 					}
 				},
+				"dependsOn": {
+					"type": "array",
+					"description": "Assignments that must settle successfully before this one is ready to start (task DAG edges).",
+					"items": {
+						"type": "string"
+					}
+				},
 				"engineId": {
 					"type": "string"
 				},
@@ -17198,6 +17448,10 @@
 				"requiresReview": {
 					"type": "boolean",
 					"description": "Whether an independent verifier review is required before finishing the engine."
+				},
+				"reviewQuorum": {
+					"type": "number",
+					"description": "Approve votes required before the assignment passes; 0/absent means the verifier member's quorum, else 1."
 				},
 				"scopeRules": {
 					"type": "string",
@@ -17298,7 +17552,6 @@
 		},
 		"SentinelSwarmBoardSnapshot": {
 			"type": "object",
-			"description": "Full blackboard state loaded when opening a Swarm engineering run.",
 			"properties": {
 				"assets": {
 					"type": "array",
@@ -17306,6 +17559,10 @@
 					"items": {
 						"$ref": "#/$defs/SentinelSwarmAssetOutput"
 					}
+				},
+				"attackChain": {
+					"$ref": "#/$defs/SentinelAttackChainGraph",
+					"description": "Structured attack-chain DAG; absent until a member records the first hypothesis."
 				},
 				"deliveries": {
 					"type": "array",
@@ -17535,6 +17792,15 @@
 						"blocked"
 					]
 				},
+				"trust": {
+					"description": "Credibility tag: tool output is kept distinct from agent notes and unverified guesses.",
+					"enum": [
+						"verified",
+						"tool_output",
+						"evidence_bound",
+						"conjecture"
+					]
+				},
 				"updatedAt": {
 					"type": "number"
 				}
@@ -17581,6 +17847,15 @@
 					"type": "string",
 					"description": "Display name shown on the board and in"
 				},
+				"poolRole": {
+					"description": "Dynamic role-pool profile; absent reads as the default for `role`.",
+					"enum": [
+						"worker",
+						"explorer",
+						"validator",
+						null
+					]
+				},
 				"presetId": {
 					"type": [
 						"string",
@@ -17598,6 +17873,13 @@
 						"number",
 						"null"
 					]
+				},
+				"reviewQuorum": {
+					"type": [
+						"number",
+						"null"
+					],
+					"description": "N-of-M quorum for assignments that reuse this member as verifier; absent/0 means the assignment's own setting (default 1)."
 				},
 				"role": {
 					"$ref": "#/$defs/SentinelSwarmMemberRole"
@@ -17839,6 +18121,15 @@
 				"createdAt": {
 					"type": "number"
 				},
+				"credibility": {
+					"description": "Derived credibility tag: system/operator or approved reviews are verified; evidence-bound conclusions stay separate from unverified guesses.",
+					"enum": [
+						"verified",
+						"tool_output",
+						"evidence_bound",
+						"conjecture"
+					]
+				},
 				"engineId": {
 					"type": "string"
 				},
@@ -17980,6 +18271,14 @@
 				},
 				"verifierName": {
 					"type": "string"
+				},
+				"vote": {
+					"description": "Ballot this review casts for N-of-M voting; `verdict` is the combination of all ballots so far.",
+					"enum": [
+						"approve",
+						"rework",
+						"insufficient"
+					]
 				}
 			},
 			"required": [
@@ -20053,10 +20352,10 @@
 			"enum": [
 				"contains",
 				"sequence",
+				"merge",
 				"dispatch",
 				"dependency",
-				"pivot",
-				"merge"
+				"pivot"
 			]
 		},
 		"WorkEvidence": {
@@ -29387,7 +29686,7 @@
 		}
 	},
 	"typesSource": {
-		"hash": "b26f6cf5307f6ea4f9543d4fe27a6051d9d55c4c98f2e0cc7f29da301751790f",
+		"hash": "03bc0035b1025f469fe7f778603f52a1876f09e3d56c7f2ba1559ca82399d1a5",
 		"files": [
 			"packages/agent/src/agent-loop.ts",
 			"packages/agent/src/agent.ts",
@@ -29949,6 +30248,8 @@
 			"packages/web/src/asset-store.ts",
 			"packages/web/src/asset-tool.ts",
 			"packages/web/src/assets.ts",
+			"packages/web/src/attack-chain-tools.ts",
+			"packages/web/src/attack-chain.ts",
 			"packages/web/src/auxiliary-model.ts",
 			"packages/web/src/capture-tool.ts",
 			"packages/web/src/captures.ts",
@@ -30066,6 +30367,7 @@
 			"packages/web/src/projects.ts",
 			"packages/web/src/protocol.ts",
 			"packages/web/src/proxy.ts",
+			"packages/web/src/reasoning-trace.ts",
 			"packages/web/src/remote-model-types.ts",
 			"packages/web/src/replay-tool.ts",
 			"packages/web/src/replayd-binary.ts",
@@ -30082,6 +30384,7 @@
 			"packages/web/src/report-tool.ts",
 			"packages/web/src/report-types.ts",
 			"packages/web/src/reports.ts",
+			"packages/web/src/runtime-guard-extension.ts",
 			"packages/web/src/security-check-categories.ts",
 			"packages/web/src/security-check-input.ts",
 			"packages/web/src/security-check-store.ts",
@@ -30121,8 +30424,12 @@
 			"packages/web/src/swarm-goal.ts",
 			"packages/web/src/swarm-local-board.ts",
 			"packages/web/src/swarm-member-runner.ts",
+			"packages/web/src/swarm-role-pool.ts",
+			"packages/web/src/swarm-runtime-guard.ts",
 			"packages/web/src/swarm-schedule.ts",
+			"packages/web/src/swarm-task-dag.ts",
 			"packages/web/src/swarm-tools.ts",
+			"packages/web/src/swarm-trust.ts",
 			"packages/web/src/tool-audit.ts",
 			"packages/web/src/tool-gate.ts",
 			"packages/web/src/tool-workflow.ts",

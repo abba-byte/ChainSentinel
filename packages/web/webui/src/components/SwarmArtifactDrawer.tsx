@@ -7,12 +7,15 @@ import {
 	assignmentStatusLabel,
 	objectKindLabel,
 	reviewVerdictLabel,
+	reviewVoteOf,
+	VOTE_META,
 } from "../swarm-labels.ts";
 import type {
 	SentinelSwarmArtifact,
 	SentinelSwarmAssignment,
 	SentinelSwarmObject,
 	SentinelSwarmReview,
+	SentinelSwarmReviewVote,
 } from "../types.ts";
 
 const { Text } = Typography;
@@ -93,6 +96,9 @@ export function SwarmArtifactDetails({ assignment, objects = [], artifacts, revi
 				<Descriptions.Item label={t("目标")}>{assignment.target ?? t("全局")}</Descriptions.Item>
 				<Descriptions.Item label={t("独立复核")}>
 					{assignment.requiresReview ? t("必需") : t("免复核")}
+					{assignment.requiresReview && (assignment.reviewQuorum ?? 0) > 1
+						? `（法定 ${assignment.reviewQuorum} 票）`
+						: ""}
 				</Descriptions.Item>
 				<Descriptions.Item label={t("对象")}>
 					{object ? `${object.label}（${objectKindLabel(object.kind)}）` : t("全局")}
@@ -191,6 +197,9 @@ export function SwarmArtifactDetails({ assignment, objects = [], artifacts, revi
 												<div key={review.id} className="swarm-review-item">
 													<Space size={6}>
 														<Tag color={VERDICT_COLOR[review.verdict]}>{reviewVerdictLabel(review.verdict)}</Tag>
+														<Tag color={VOTE_META[reviewVoteOf(review)].color} bordered={false}>
+															{t(VOTE_META[reviewVoteOf(review)].label)}
+														</Tag>
 														<Text strong>@{review.verifierName}</Text>
 														<Text type="secondary" style={{ fontSize: 12 }}>
 															{new Date(review.createdAt).toLocaleString()}

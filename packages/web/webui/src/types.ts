@@ -3533,6 +3533,12 @@ export type SentinelEngineKind = "engagement" | "team";
 
 export type SentinelSwarmMemberRole = "coordinator" | "executor" | "verifier";
 
+/** Dynamic Explorer-Worker-Validator pool profile. */
+export type SentinelSwarmPoolRole = "explorer" | "worker" | "validator";
+
+/** Credibility tag of a board post or local-board entry. */
+export type SentinelSwarmCredibility = "tool_output" | "verified" | "evidence_bound" | "conjecture";
+
 export type SentinelSwarmMemberStatus = "working" | "waiting" | "removed";
 
 export type SentinelSwarmMemberStateReason =
@@ -3550,6 +3556,10 @@ export interface SentinelSwarmMember {
 	id: string;
 	engineId: string;
 	role: SentinelSwarmMemberRole;
+	/** Dynamic role-pool profile; absent reads as the default for `role`. */
+	poolRole?: SentinelSwarmPoolRole | null;
+	/** N-of-M quorum this member brings as verifier; absent/0 means the assignment's setting. */
+	reviewQuorum?: number | null;
 	name: string;
 	handle: string;
 	groupName: string | null;
@@ -3605,6 +3615,8 @@ export interface SentinelSwarmPost {
 	mentions: SentinelSwarmMention[];
 	body: string;
 	evidenceRefs: SentinelSwarmEvidenceRef[];
+	/** Derived credibility tag: conjecture is never a fact. */
+	credibility?: SentinelSwarmCredibility;
 	assignmentId: string | null;
 	artifactId: string | null;
 	reviewId: string | null;
@@ -3669,6 +3681,10 @@ export interface SentinelSwarmAssignment {
 	requiresReview: boolean;
 	sourceArtifactId: string | null;
 	sourceReviewId: string | null;
+	/** Prerequisite assignment ids (task DAG edges). */
+	dependsOn?: string[];
+	/** Approve votes before passing; 0/absent uses the verifier's quorum. */
+	reviewQuorum?: number;
 	status: SentinelSwarmAssignmentStatus;
 	latestArtifactId: string | null;
 	latestReviewId: string | null;
@@ -3702,6 +3718,8 @@ export interface SentinelSwarmArtifact {
 
 export type SentinelSwarmReviewVerdict = "approved" | "rework_required" | "insufficient_evidence";
 
+export type SentinelSwarmReviewVote = "approve" | "rework" | "insufficient";
+
 export interface SentinelSwarmReview {
 	id: string;
 	engineId: string;
@@ -3711,6 +3729,8 @@ export interface SentinelSwarmReview {
 	verifierMemberId: string;
 	verifierName: string;
 	verdict: SentinelSwarmReviewVerdict;
+	/** Ballot this review casts in N-of-M voting. */
+	vote?: SentinelSwarmReviewVote;
 	summary: string;
 	issues: string[];
 	checkedEvidence: SentinelSwarmEvidenceRef[];
@@ -3741,6 +3761,8 @@ export interface SentinelSwarmLocalBoardItem {
 	requires?: string[];
 	/** Provenance: manual (omitted), auto-captured by the engine, or inherited via fork/transfer. */
 	source?: "manual" | "auto" | "fork";
+	/** Credibility tag: tool output, verified, evidence-bound conclusion, or unverified guess. */
+	trust?: SentinelSwarmCredibility;
 }
 
 /**
@@ -3779,6 +3801,62 @@ export interface SentinelSwarmBoardSnapshot {
 	vulns: SentinelVulnSummary[];
 	/** Assets this run's members reported or tested, with their member attribution. */
 	assets: SentinelSwarmAssetOutput[];
+	/** Structured attack-chain DAG; absent until a member records the first hypothesis. */
+	attackChain?: SentinelAttackChainGraph;
+}
+
+/** Structured attack-chain node grouped by kill-chain stage on a branch. */
+export interface SentinelAttackChainNode {
+	id: string;
+	engineId: string;
+	branchId: string;
+	stage: string;
+	title: string;
+	hypothesis: string;
+	status: "hypothesis" | "verified" | "refuted";
+	evidenceRefs: SentinelSwarmEvidenceRef[];
+	toolCallId: string | null;
+	parentIds: string[];
+	originBranchId: string;
+	createdBy: string;
+	verifiedBy: string | null;
+	verifiedAt: number | null;
+	refuteReason: string | null;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface SentinelAttackChainBranch {
+	id: string;
+	engineId: string;
+	name: string;
+	status: "active" | "merged" | "abandoned";
+	parentBranchId: string | null;
+	mergedIntoBranchId: string | null;
+	createdBy: string;
+	createdAt: number;
+	updatedAt: number;
+}
+
+export interface SentinelAttackChainCheckpoint {
+	id: string;
+	engineId: string;
+	branchId: string;
+	stage: string;
+	passed: boolean;
+	verifiedNodeIds: string[];
+	missing: string[];
+	createdBy: string;
+	createdAt: number;
+}
+
+export interface SentinelAttackChainGraph {
+	engineId: string;
+	branches: SentinelAttackChainBranch[];
+	nodes: SentinelAttackChainNode[];
+	checkpoints: SentinelAttackChainCheckpoint[];
+	revision: number;
+	updatedAt: number;
 }
 
 /**

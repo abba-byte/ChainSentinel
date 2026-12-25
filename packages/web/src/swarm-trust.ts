@@ -26,6 +26,7 @@ import type {
 	SentinelSwarmPostKind,
 	SentinelSwarmReview,
 	SentinelSwarmReviewVerdict,
+	SentinelSwarmReviewVote,
 } from "./protocol.ts";
 
 export const SWARM_CREDIBILITY_TAGS: readonly SentinelSwarmCredibility[] = [
@@ -140,6 +141,8 @@ export interface ReviewVoteTally {
 		verifierMemberId: string;
 		verifierName: string;
 		verdict: SentinelSwarmReviewVerdict;
+		/** Ballot this verifier cast. */
+		vote: SentinelSwarmReviewVote;
 		reviewId: string;
 	}>;
 	approve: number;
@@ -151,6 +154,25 @@ export interface ReviewVoteTally {
 	consensus: SentinelSwarmReviewVerdict | null;
 	/** Votes that were superseded by a later review from the same verifier. */
 	superseded: number;
+}
+
+/** The ballot a review casts; a legacy row is read from its combined verdict. */
+export function reviewBallot(review: Pick<SentinelSwarmReview, "vote" | "verdict">): SentinelSwarmReviewVote {
+	if (review.vote === "approve" || review.vote === "rework" || review.vote === "insufficient") return review.vote;
+	if (review.verdict === "approved") return "approve";
+	if (review.verdict === "rework_required") return "rework";
+	return "insufficient";
+}
+
+export function ballotVerdict(vote: SentinelSwarmReviewVote): SentinelSwarmReviewVerdict {
+	return vote === "approve" ? "approved" : vote === "rework" ? "rework_required" : "insufficient_evidence";
+}
+
+/** Clamp a requested N-of-M quorum to what a team can satisfy (1..8); 0/absent means "not set". */
+export function normalizeReviewQuorum(raw: unknown): number | null {
+	const value = Number(raw);
+	if (!Number.isFinite(value) || value <= 0) return null;
+	return Math.min(8, Math.max(1, Math.floor(value)));
 }
 
 export function tallyReviewVotes(
@@ -166,17 +188,20 @@ export function tallyReviewVotes(
 		seen.add(review.verifierMemberId);
 		latestByVerifier.set(review.verifierMemberId, review);
 	}
+	// A review's own ballot is authoritative; rows written before ballots existed
+	// are read through their combined verdict.
 	const votes = [...latestByVerifier.values()].map((review) => ({
 		verifierMemberId: review.verifierMemberId,
 		verifierName: review.verifierName,
 		verdict: review.verdict,
+		vote: reviewBallot(review),
 		reviewId: review.id,
 	}));
-	const approve = votes.filter((vote) => vote.verdict === "approved").length;
-	const rework = votes.filter((vote) => vote.verdict === "rework_required").length;
-	const insufficient = votes.filter((vote) => vote.verdict === "insufficient_evidence").length;
+	const approve = votes.filter((vote) => vote.vote === "approve").length;
+	const rework = votes.filter((vote) => vote.vote === "rework").length;
+	const insufficient = votes.filter((vote) => vote.vote === "insufficient").length;
 	const quorum = Math.max(1, Math.floor(options.quorum ?? 1));
-	const quorumMet = approve >= quorum;
+	const quorumMet = approve >= quorum && rework === 0 && insufficient === 0;
 	let consensus: SentinelSwarmReviewVerdict | null = null;
 	if (votes.length > 0) {
 		if (rework > 0) consensus = "rework_required";
@@ -210,5 +235,9 @@ export function formatVoteTally(tally: ReviewVoteTally): string {
 				: tally.consensus === "insufficient_evidence"
 					? "证据不足"
 					: "未决";
-	return `票 ${tally.votes.length} 人（${parts.join("/")}）→ ${verdict}${tally.quorum > 1 ? `，法定 ${tally.quorum} 票` : ""}`;
+	const need =
+		tally.quorum > 1
+			? `，法定 ${tally.quorum} 票${tally.quorumMet ? "已满足" : `，还差 ${Math.max(0, tally.quorum - tally.approve)} 票`}`
+			: "";
+	return `票 ${tally.votes.length} 人（${parts.join("/")}）→ ${verdict}${need}`;
 }

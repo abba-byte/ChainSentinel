@@ -12,12 +12,14 @@ import type {
 	SentinelSwarmAssignment,
 	SentinelSwarmAssignmentStatus,
 	SentinelSwarmAuthorRole,
+	SentinelSwarmCredibility,
 	SentinelSwarmMember,
 	SentinelSwarmMemberStateReason,
 	SentinelSwarmPost,
 	SentinelSwarmPostKind,
 	SentinelSwarmReview,
 	SentinelSwarmReviewVerdict,
+	SentinelSwarmReviewVote,
 } from "./types.ts";
 
 const ASSIGNMENT_STATUS: Record<SentinelSwarmAssignmentStatus, string> = {
@@ -152,6 +154,75 @@ export const KIND_META: Record<SentinelSwarmPostKind, LabelMeta> = {
 	message: { label: "协作消息", color: "default" },
 	system: { label: "系统通知", color: "default" },
 };
+
+/** How much a board post can be trusted; a conjecture is never shown as a fact. */
+export const CREDIBILITY_META: Record<SentinelSwarmCredibility, LabelMeta> = {
+	verified: { label: "已验证/权威", color: "green" },
+	evidence_bound: { label: "证据绑定", color: "lime" },
+	tool_output: { label: "工具原始输出", color: "default" },
+	conjecture: { label: "猜想·未验证", color: "red" },
+};
+
+export const VOTE_META: Record<SentinelSwarmReviewVote, LabelMeta> = {
+	approve: { label: "通过票", color: "success" },
+	rework: { label: "返工票", color: "error" },
+	insufficient: { label: "证据不足票", color: "warning" },
+};
+
+/** The ballot a stored review cast; rows written before ballots existed read through their verdict. */
+export function reviewVoteOf(review: Pick<SentinelSwarmReview, "vote" | "verdict">): SentinelSwarmReviewVote {
+	if (review.vote === "approve" || review.vote === "rework" || review.vote === "insufficient") return review.vote;
+	return review.verdict === "approved" ? "approve" : review.verdict === "rework_required" ? "rework" : "insufficient";
+}
+
+/** The quorum an assignment actually uses: its own setting, then its verifier's, else 1. */
+export function assignmentQuorumOf(
+	assignment: Pick<SentinelSwarmAssignment, "reviewQuorum" | "verifierMemberId">,
+	members: readonly SentinelSwarmMember[],
+): number {
+	if (Number(assignment.reviewQuorum ?? 0) > 0) return Math.min(8, Number(assignment.reviewQuorum));
+	const verifier = assignment.verifierMemberId
+		? members.find((member) => member.id === assignment.verifierMemberId)
+		: undefined;
+	const own = Number(verifier?.reviewQuorum ?? 0);
+	return own > 0 ? Math.min(8, own) : 1;
+}
+
+/**
+ * Count the latest ballot of each distinct verifier for one artifact version:
+ * approvals, rework and insufficient-evidence votes.
+ */
+export function voteTallyFor(
+	artifact: Pick<SentinelSwarmArtifact, "id">,
+	reviews: readonly SentinelSwarmReview[],
+): { approve: number; rework: number; insufficient: number; voters: number } {
+	const latest = new Map<string, SentinelSwarmReview>();
+	for (const review of reviews) {
+		if (review.artifactId !== artifact.id) continue;
+		latest.set(review.verifierMemberId, review);
+	}
+	let approve = 0;
+	let rework = 0;
+	let insufficient = 0;
+	for (const review of latest.values()) {
+		const vote = reviewVoteOf(review);
+		if (vote === "approve") approve += 1;
+		else if (vote === "rework") rework += 1;
+		else insufficient += 1;
+	}
+	return { approve, rework, insufficient, voters: latest.size };
+}
+
+/** The pool profile label a member runs under, if any. */
+export function poolRoleLabelOf(member: Pick<SentinelSwarmMember, "role" | "poolRole">): string | undefined {
+	if (member.role === "coordinator") return undefined;
+	const explicit = member.poolRole;
+	if (explicit === "explorer" || explicit === "worker" || explicit === "validator") {
+		const fits = explicit === "validator" ? member.role === "verifier" : member.role === "executor";
+		if (fits) return explicit === "explorer" ? t("探索者") : explicit === "worker" ? t("执行者") : t("验证者");
+	}
+	return undefined;
+}
 
 const REASON_META: Partial<Record<SentinelSwarmMemberStateReason, LabelMeta>> = {
 	queued_slot: { label: "等待并发槽位", color: "processing" },

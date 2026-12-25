@@ -15918,10 +15918,10 @@
 				"enum": [
 					"contains",
 					"sequence",
+					"merge",
 					"dispatch",
 					"dependency",
-					"pivot",
-					"merge"
+					"pivot"
 				]
 			},
 			"WorkEvidence": {

@@ -7,6 +7,7 @@ import {
 	assignmentTone,
 	KIND_META,
 	memberStateMeta,
+	poolRoleLabelOf,
 	postClock,
 	postHeadline,
 	ROLE_META,
@@ -80,6 +81,8 @@ export const SwarmMembersView = memo(function SwarmMembersView({
 							<Text strong>@{member.name}</Text>
 							<Text type="secondary" className="swarm-members__sub">
 								{t(ROLE_META[member.role].label)}
+								{poolRoleLabelOf(member) ? ` · ${poolRoleLabelOf(member)}` : ""}
+								{member.reviewQuorum && member.reviewQuorum > 1 ? ` · 法定 ${member.reviewQuorum} 票` : ""}
 								{member.groupName ? ` · ${t("分组 @{name}", { name: member.groupName })}` : ""}
 								{member.presetName ? ` · ${t("预设：{name}", { name: member.presetName })}` : ""}
 							</Text>

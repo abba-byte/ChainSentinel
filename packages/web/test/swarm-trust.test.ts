@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { SentinelSwarmEvidenceRef, SentinelSwarmReview } from "../src/protocol.ts";
 import {
+	ballotVerdict,
 	canUseAsPremise,
 	classifyPostCredibility,
 	credibilityLabel,
@@ -10,6 +11,7 @@ import {
 	localBoardItemCanUnblock,
 	normalizeLocalBoardTrust,
 	postCanBePremise,
+	reviewBallot,
 	tallyReviewVotes,
 } from "../src/swarm-trust.ts";
 
@@ -110,6 +112,42 @@ describe("review vote aggregation", () => {
 		});
 		expect(short.quorumMet).toBe(false);
 		expect(short.consensus).toBe("insufficient_evidence");
+	});
+
+	test("N-of-M: approvals must reach the quorum, and any veto blocks it", () => {
+		const pair = [
+			review({ id: "r1", verifierMemberId: "v1", verdict: "approved" }),
+			review({ id: "r2", verifierMemberId: "v2", verdict: "approved" }),
+		];
+		const quorum2 = tallyReviewVotes(pair, { quorum: 2 });
+		expect(quorum2.consensus).toBe("approved");
+		expect(quorum2.quorumMet).toBe(true);
+		expect(formatVoteTally(quorum2)).toContain("法定 2 票已满足");
+		const oneOfThree = tallyReviewVotes(
+			[
+				review({ id: "r1", verifierMemberId: "v1", verdict: "approved" }),
+				review({ id: "r2", verifierMemberId: "v2", verdict: "approved" }),
+				review({ id: "r3", verifierMemberId: "v3", verdict: "approved" }),
+			],
+			{ quorum: 4 },
+		);
+		expect(oneOfThree.consensus).toBe("insufficient_evidence");
+		expect(oneOfThree.quorumMet).toBe(false);
+		expect(formatVoteTally(oneOfThree)).toContain("还差 1 票");
+		const vetoed = tallyReviewVotes(
+			[...pair, review({ id: "r3", verifierMemberId: "v3", verdict: "insufficient_evidence" })],
+			{ quorum: 2 },
+		);
+		expect(vetoed.consensus).toBe("insufficient_evidence");
+	});
+
+	test("an explicit ballot overrides the combined verdict for tallying", () => {
+		const tally = tallyReviewVotes([
+			review({ id: "r1", verifierMemberId: "v1", verdict: "approved", vote: "rework" }),
+		]);
+		expect(tally.consensus).toBe("rework_required");
+		expect(reviewBallot({ verdict: "rework_required" })).toBe("rework");
+		expect(ballotVerdict("insufficient")).toBe("insufficient_evidence");
 	});
 
 	test("a verifier's later review supersedes their earlier vote", () => {
