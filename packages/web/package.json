@@ -17,6 +17,7 @@
 		"build:binary": "bash ../../scripts/build-web-binaries.sh",
 		"check:webui": "tsc -p webui/tsconfig.json --noEmit",
 		"test": "vitest --run",
+		"test:safety": "vitest --run --config vitest.safety.config.ts",
 		"start": "node dist/index.js",
 		"plugin-host": "node src/index.ts plugin-host",
 		"build:official": "node scripts/generate-official-plugins.mjs",

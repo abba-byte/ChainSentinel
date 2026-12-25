@@ -19,6 +19,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { addHypothesisNode, createBranch, verifyAttackChainNode } from "../src/attack-chain.ts";
 import { EngineStore, type SwarmMemberRuntimeState } from "../src/engine-store.ts";
 import type {
 	SentinelEngineLimits,
@@ -1100,5 +1101,180 @@ describe("what a restart leaves behind", () => {
 			resumeKind: null,
 			subagentUsage: { input: 0, output: 0, total: 0, cost: null },
 		} satisfies SwarmMemberRuntimeState);
+	});
+});
+
+describe("task DAG, pool roles, credibility, votes and the attack chain", () => {
+	const evidence = [{ kind: "file" as const, ref: "/work/evidence/login.txt", label: "响应" }];
+
+	test("assignment dependencies are validated on create and update, and persisted", () => {
+		const store = storeAt();
+		const engine = run(store);
+		const web = member(store, engine.id, "executor", "web");
+		const base = {
+			engineId: engine.id,
+			objective: "o",
+			target: null,
+			ownerMemberId: web.id,
+			ownerName: web.name,
+			requiresReview: false,
+		};
+		const a = store.createAssignment({ ...base, title: "a" });
+		const b = store.createAssignment({ ...base, title: "b", dependsOn: [a.id] });
+		expect(b.dependsOn).toEqual([a.id]);
+		expect(store.getAssignment(b.id)?.dependsOn).toEqual([a.id]);
+		expect(() => store.createAssignment({ ...base, title: "self", dependsOn: ["ghost"] })).toThrow("不存在");
+		expect(() => store.updateAssignment(a.id, { dependsOn: [b.id] })).toThrow("循环");
+		expect(store.updateAssignment(b.id, { dependsOn: [] })?.dependsOn).toEqual([]);
+		expect(() => store.updateAssignment(a.id, { dependsOn: [a.id] })).toThrow("自身");
+	});
+
+	test("member pool profiles round-trip and update", () => {
+		const store = storeAt();
+		const engine = run(store);
+		const explorer = store.createMember({
+			engineId: engine.id,
+			role: "executor",
+			name: "recon",
+			handle: "recon",
+			poolRole: "explorer",
+		});
+		expect(store.getMember(explorer.id)?.poolRole).toBe("explorer");
+		expect(store.updateMember(explorer.id, { poolRole: "worker" })?.poolRole).toBe("worker");
+		expect(store.listMembers(engine.id).find((item) => item.id === explorer.id)?.poolRole).toBe("worker");
+	});
+
+	test("post credibility is derived from author and evidence, and persisted", () => {
+		const store = storeAt();
+		const engine = run(store);
+		const web = member(store, engine.id, "executor", "web");
+		const guess = post(store, engine.id, "似乎可以弱口令", { author: web });
+		expect(guess.post.credibility).toBe("conjecture");
+		const bound = store.createPostAndDeliveries({
+			engineId: engine.id,
+			authorMemberId: web.id,
+			authorName: web.name,
+			authorRole: "executor",
+			kind: "message",
+			body: "确认弱口令",
+			mentionText: "",
+			evidenceRefs: evidence,
+		});
+		expect(bound.post.credibility).toBe("evidence_bound");
+		expect(store.listPosts(engine.id).map((item) => item.credibility)).toEqual(["conjecture", "evidence_bound"]);
+		const system = store.createPostAndDeliveries({
+			engineId: engine.id,
+			authorMemberId: null,
+			authorName: "system",
+			authorRole: "system",
+			kind: "system",
+			body: "notice",
+			mentionText: "",
+		});
+		expect(system.post.credibility).toBe("verified");
+	});
+
+	test("a finding cannot be approved without evidence; multiple verifiers vote by veto", () => {
+		const store = storeAt();
+		const engine = run(store);
+		const web = member(store, engine.id, "executor", "web");
+		const v1 = member(store, engine.id, "verifier", "v1");
+		const v2 = member(store, engine.id, "verifier", "v2");
+		const assignment = store.createAssignment({
+			engineId: engine.id,
+			title: "越权",
+			objective: "o",
+			target: null,
+			ownerMemberId: web.id,
+			ownerName: web.name,
+			verifierMemberId: v1.id,
+			verifierName: v1.name,
+		});
+		const bare = store.submitArtifact({
+			engineId: engine.id,
+			assignmentId: assignment.id,
+			authorMemberId: web.id,
+			authorName: web.name,
+			summary: "无证据发现",
+			conclusion: "我记得可以",
+			kind: "finding",
+		}).artifact;
+		expect(() =>
+			store.submitReview({
+				engineId: engine.id,
+				artifactId: bare.id,
+				verifierMemberId: v1.id,
+				verifierName: v1.name,
+				verdict: "approved",
+				summary: "通过",
+			}),
+		).toThrow("缺少证据引用");
+
+		const bound = store.submitArtifact({
+			engineId: engine.id,
+			assignmentId: assignment.id,
+			authorMemberId: web.id,
+			authorName: web.name,
+			summary: "有证据发现",
+			conclusion: "已复现",
+			evidenceRefs: evidence,
+			kind: "finding",
+		}).artifact;
+		const first = store.submitReview({
+			engineId: engine.id,
+			artifactId: bound.id,
+			verifierMemberId: v1.id,
+			verifierName: v1.name,
+			verdict: "approved",
+			summary: "通过",
+		});
+		expect(first.assignment.status).toBe("approved");
+		// The second verifier's veto overrides the earlier approval on the same version.
+		const second = store.submitReview({
+			engineId: engine.id,
+			artifactId: bound.id,
+			verifierMemberId: v2.id,
+			verifierName: v2.name,
+			verdict: "rework_required",
+			summary: "证据与本版本不符",
+			issues: ["响应不是该请求的"],
+		});
+		expect(second.assignment.status).toBe("rework_required");
+		expect(second.artifact.status).toBe("rework_required");
+	});
+
+	test("attack-chain graphs persist with compare-and-swap on revision", () => {
+		const store = storeAt();
+		const engine = run(store);
+		expect(store.getAttackChainRevision(engine.id)).toBe(0);
+		const graph = store.getAttackChain(engine.id);
+		const branch = createBranch(graph, { name: "main", createdBy: "recon" }).branch;
+		if (!branch) throw new Error("branch");
+		const node = addHypothesisNode(graph, {
+			branchId: branch.id,
+			stage: "recon",
+			title: "端口",
+			hypothesis: "443 开放",
+			createdBy: "recon",
+		}).node;
+		if (!node) throw new Error("node");
+		// The first read of an empty graph bumps the in-memory revision label; a
+		// never-stored chain is identified by revision 0.
+		store.getAttackChain(engine.id);
+		expect(store.saveAttackChain(engine.id, graph, 0)).toBe(true);
+		const stored = store.getAttackChain(engine.id);
+		expect(stored.nodes.map((item) => item.id)).toEqual([node.id]);
+		expect(store.getAttackChainRevision(engine.id)).toBe(1);
+		// A stale revision cannot overwrite a newer graph.
+		expect(store.saveAttackChain(engine.id, graph, 0)).toBe(false);
+		const next = store.getAttackChain(engine.id);
+		verifyAttackChainNode(next, {
+			nodeId: node.id,
+			evidenceRefs: evidence,
+			toolCallId: "call-1",
+			verifiedBy: "auditor",
+		});
+		expect(store.saveAttackChain(engine.id, next, store.getAttackChainRevision(engine.id))).toBe(true);
+		expect(store.getAttackChain(engine.id).nodes[0]?.status).toBe("verified");
 	});
 });

@@ -380,6 +380,7 @@ import { resolveReportTemplate } from "./report-templates.ts";
 import { createReportTool } from "./report-tool.ts";
 import type { AnyReportTemplateSnapshot } from "./report-types.ts";
 import { ReportStore, reportsDbPath } from "./reports.ts";
+import { createRuntimeGuardExtension } from "./runtime-guard-extension.ts";
 import { readSessionCredentials, SESSION_CREDENTIALS_CUSTOM_TYPE } from "./session-credentials.ts";
 import { disposeSession } from "./session-dispose.ts";
 import { readSessionDroid, SESSION_DROID_CUSTOM_TYPE } from "./session-droid.ts";
@@ -411,6 +412,7 @@ import { SUPERVISOR_ADVICE_CUSTOM_TYPE, Supervisor, type SupervisorTestOutcome }
 import { isSupervisorStrategy, readSupervisorConfig, writeSupervisorConfig } from "./supervisor-config.ts";
 import { SUPERVISOR_STRATEGY_LABELS } from "./supervisor-prompt.ts";
 import { SupervisorStore, supervisorDbPath } from "./supervisor-store.ts";
+import type { RuntimeGuardVerdict } from "./swarm-runtime-guard.ts";
 import type { SwarmLocalBoardPort } from "./swarm-tools.ts";
 import { createToolAuditExtension } from "./tool-audit.ts";
 import { createToolGateExtension, type ToolGateContext } from "./tool-gate.ts";
@@ -678,6 +680,13 @@ export interface MemberSessionOptions {
 	reopen: boolean;
 	/** Role-scoped Swarm tools bound to this member. */
 	memberTools: ToolDefinition[];
+	/**
+	 * Deterministic runtime guard from the engine (risk policy, loop protection,
+	 * rate limit). Runs before the gatekeeper; a block or hold from it is final.
+	 */
+	runtimeGuard?(toolName: string, args: unknown): RuntimeGuardVerdict;
+	/** Message shown to the model for a runtime-guard block or hold. */
+	guardMessage?(verdict: RuntimeGuardVerdict): string;
 	/** Read-only local-board digest/full-path shown to local sub-agents spawned by this executor. */
 	subagentLocalBoardPrompt?: string;
 	/** Extra read-only tools mounted for this executor's local sub-agents (e.g. read-only local_board). */
@@ -1080,11 +1089,17 @@ export class SentinelRuntime {
 		pluginPermissions: SentinelPluginPermissionMap = {},
 		gate?: ToolGateContext,
 		networkSecurity = true,
+		// Engine member runtime guard: runs on every tool_call before any LLM judge.
+		memberGuard?: {
+			check: (toolName: string, args: unknown) => RuntimeGuardVerdict;
+			message: (verdict: RuntimeGuardVerdict) => string;
+		},
 	): Promise<{ resourceLoader: DefaultResourceLoader; settingsManager: SettingsManager }> {
 		// A disabled extension is not even loaded: without MCP there are no
 		// servers to connect, and codemode/tool_search never register. The
 		// excludeTools denylist still covers them, so nothing can re-enable them.
 		const extensionFactories = [];
+		if (memberGuard) extensionFactories.push(createRuntimeGuardExtension(memberGuard.check, memberGuard.message));
 		if (permissions.codemode) extensionFactories.push(createCodemodeExtension());
 		if (permissions.tool_search) extensionFactories.push(createToolSearchExtension());
 		if (permissions.mcp) extensionFactories.push(this.mcpExtensionFactory(pluginPermissions));
@@ -1297,6 +1312,14 @@ export class SentinelRuntime {
 				label: sourceLabel,
 			},
 			executorKind === "container",
+			// The engine's deterministic runtime guard covers bash, edits, MCP,
+			// plugin tools and codemode alike, and runs before the LLM judge.
+			task?.runtimeGuard
+				? {
+						check: task.runtimeGuard,
+						message: task.guardMessage ?? ((verdict) => `运行时护栏阻断：${verdict.reason ?? ""}`),
+					}
+				: undefined,
 		);
 
 		// `baseToolsOverride` replaces the whole base tool set, so the default coding

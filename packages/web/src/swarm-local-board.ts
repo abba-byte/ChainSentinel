@@ -17,10 +17,12 @@
 
 import type {
 	SentinelSwarmAssignment,
+	SentinelSwarmCredibility,
 	SentinelSwarmLocalBoard,
 	SentinelSwarmLocalBoardItem,
 	SentinelSwarmLocalBoardItemKind,
 } from "./protocol.ts";
+import { localBoardTrustLabel, normalizeLocalBoardTrust } from "./swarm-trust.ts";
 
 /** Row scope used to store a forked member's inherited snapshot until its first assignment. */
 export const LOCAL_BOARD_FORK_SCOPE = "__fork__";
@@ -62,6 +64,7 @@ export interface LocalBoardItemInput {
 	status?: LocalBoardIntentStatus;
 	requires?: string[];
 	source?: LocalBoardItemSource;
+	trust?: SentinelSwarmCredibility;
 }
 
 export interface LocalBoardBatchInputItem {
@@ -73,6 +76,7 @@ export interface LocalBoardBatchInputItem {
 	status?: LocalBoardIntentStatus;
 	requires?: string[];
 	source?: LocalBoardItemSource;
+	trust?: SentinelSwarmCredibility;
 }
 
 export interface LocalBoardBatchItemResult {
@@ -329,6 +333,7 @@ function applyUpsertToBoard(
 	const normalizedStatus = kind === "intent" ? normalizeLocalBoardIntentStatus(input.status) : undefined;
 	const normalizedRequires =
 		kind === "intent" && input.requires !== undefined ? normalizeLocalBoardRequires(input.requires) : undefined;
+	const trust = normalizeLocalBoardTrust(input.trust);
 	const arrayKey = KIND_ARRAY_KEYS[kind];
 	const items = board[arrayKey];
 	const existingIndex = items.findIndex((item) => item.key.toLowerCase() === key.toLowerCase());
@@ -341,6 +346,7 @@ function applyUpsertToBoard(
 			content,
 			updatedAt: now,
 			...(source ? { source } : {}),
+			...(trust ? { trust } : {}),
 			...(kind === "intent"
 				? {
 						status: normalizedStatus ?? existing.status ?? "open",
@@ -389,6 +395,7 @@ function applyUpsertToBoard(
 		createdAt: now,
 		updatedAt: now,
 		...(source ? { source } : {}),
+		...(trust ? { trust } : {}),
 		...(kind === "intent"
 			? {
 					status: normalizedStatus ?? "open",
@@ -446,7 +453,13 @@ export function removeLocalBoardItemOnBoard(
 
 function applyConcludeToBoard(
 	board: SentinelSwarmLocalBoard,
-	input: { intentKey: string; factKey?: string; content: string; source?: LocalBoardItemSource },
+	input: {
+		intentKey: string;
+		factKey?: string;
+		content: string;
+		source?: LocalBoardItemSource;
+		trust?: SentinelSwarmCredibility;
+	},
 	now: number,
 	options: LocalBoardUpsertOptions = {},
 ): InternalUpsertResult {
@@ -459,7 +472,13 @@ function applyConcludeToBoard(
 	const factKey = input.factKey?.trim() ? normalizeLocalBoardKey(input.factKey) : existing.key;
 	const applied = applyUpsertToBoard(
 		withoutIntent,
-		{ kind: "fact", key: factKey, content: input.content, ...(input.source ? { source: input.source } : {}) },
+		{
+			kind: "fact",
+			key: factKey,
+			content: input.content,
+			...(input.source ? { source: input.source } : {}),
+			...(input.trust ? { trust: input.trust } : {}),
+		},
 		now,
 		{ ...options, overflow: options.overflow ?? "evict" },
 	);
@@ -477,7 +496,13 @@ function applyConcludeToBoard(
  */
 export function concludeLocalBoardIntentOnBoard(
 	board: SentinelSwarmLocalBoard,
-	input: { intentKey: string; factKey?: string; content: string; source?: LocalBoardItemSource },
+	input: {
+		intentKey: string;
+		factKey?: string;
+		content: string;
+		source?: LocalBoardItemSource;
+		trust?: SentinelSwarmCredibility;
+	},
 	now = Date.now(),
 	options: LocalBoardUpsertOptions = {},
 ): SentinelSwarmLocalBoard {
@@ -539,6 +564,7 @@ export function applyLocalBoardBatch(
 						factKey: raw.factKey,
 						content,
 						...(raw.source ? { source: raw.source } : {}),
+						...(raw.trust ? { trust: raw.trust } : {}),
 					},
 					now,
 					options,
@@ -560,6 +586,7 @@ export function applyLocalBoardBatch(
 					status: raw.status,
 					requires: raw.requires,
 					source: raw.source,
+					trust: raw.trust,
 				},
 				now,
 				options,
@@ -790,22 +817,23 @@ function sortIntents(intents: readonly SentinelSwarmLocalBoardItem[]): SentinelS
 }
 
 function compactItemLine(kind: SentinelSwarmLocalBoardItemKind, item: SentinelSwarmLocalBoardItem): string {
+	const trustTag = item.trust ? `${localBoardTrustLabel(item.trust)} ` : "";
 	if (kind === "fact") {
 		const leads = extractLeads(item.content);
 		if (leads) {
 			const prefix = stripRepeatedKey(item.key, leads.prefix);
 			let prefixText = clipText(prefix, 96);
 			let leadsText = clipText(leads.leads, 96);
-			const build = (): string => `- ${item.key}${prefixText ? `: ${prefixText}` : ""} => ${leadsText}`;
+			const build = (): string => `- ${trustTag}${item.key}${prefixText ? `: ${prefixText}` : ""} => ${leadsText}`;
 			let line = build();
 			if (line.length > 180) {
-				const beforeLeads = `- ${item.key}${prefixText ? `: ${prefixText}` : ""} => `.length;
+				const beforeLeads = `- ${trustTag}${item.key}${prefixText ? `: ${prefixText}` : ""} => `.length;
 				if (beforeLeads + 1 <= 180) {
 					leadsText = clipText(leads.leads, 180 - beforeLeads);
 				} else {
-					const bare = `- ${item.key} => `.length;
+					const bare = `- ${trustTag}${item.key} => `.length;
 					prefixText = prefix ? clipText(prefix, Math.max(0, 180 - bare - 1)) : "";
-					const fixed = `- ${item.key}${prefixText ? `: ${prefixText}` : ""} => `.length;
+					const fixed = `- ${trustTag}${item.key}${prefixText ? `: ${prefixText}` : ""} => `.length;
 					leadsText = clipText(leads.leads, Math.max(0, 180 - fixed));
 				}
 				line = build();
@@ -814,16 +842,16 @@ function compactItemLine(kind: SentinelSwarmLocalBoardItemKind, item: SentinelSw
 			return line;
 		}
 		const rest = stripRepeatedKey(item.key, item.content);
-		return rest ? `- ${item.key}: ${clipText(rest, 120)}` : `- ${item.key}`;
+		return rest ? `- ${trustTag}${item.key}: ${clipText(rest, 120)}` : `- ${trustTag}${item.key}`;
 	}
 	const rest = stripRepeatedKey(item.key, item.content);
 	const maxContent = kind === "intent" ? 72 : kind === "dead_end" ? 56 : 48;
 	if (kind === "intent" && item.status === "blocked") {
 		const requires = item.requires && item.requires.length > 0 ? ` 需 ${item.requires.join(",")}` : "";
-		const head = `- ${item.key} [阻塞${requires}]`;
+		const head = `- ${trustTag}${item.key} [阻塞${requires}]`;
 		return rest ? `${head}: ${clipText(rest, maxContent)}` : head;
 	}
-	return rest ? `- ${item.key}: ${clipText(rest, maxContent)}` : `- ${item.key}`;
+	return rest ? `- ${trustTag}${item.key}: ${clipText(rest, maxContent)}` : `- ${trustTag}${item.key}`;
 }
 
 function clipKey(key: string, max = 28): string {
@@ -1159,6 +1187,7 @@ export function formatLocalBoardMarkdown(
 					meta.push(`阻塞${item.requires && item.requires.length > 0 ? ` 需 ${item.requires.join(",")}` : ""}`);
 				}
 				if (item.source) meta.push(item.source);
+				if (item.trust) meta.push(localBoardTrustLabel(item.trust));
 				const suffix = meta.length > 0 ? ` [${meta.join("，")}]` : "";
 				lines.push(
 					`- \`${item.key}\` (${new Date(item.updatedAt).toISOString()})${suffix}: ${item.content.replace(/\n/g, " ")}`,

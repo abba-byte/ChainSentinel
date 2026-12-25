@@ -311,6 +311,7 @@ describe("role separation", () => {
 			"swarm_read_board",
 			"swarm_read_input",
 			"swarm_remove_member",
+			"swarm_set_pool_role",
 			"swarm_spawn_group",
 			"swarm_update_assignment",
 		]);

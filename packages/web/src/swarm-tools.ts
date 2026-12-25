@@ -20,11 +20,13 @@ import type {
 	SentinelSwarmArtifact,
 	SentinelSwarmArtifactKind,
 	SentinelSwarmAssignment,
+	SentinelSwarmCredibility,
 	SentinelSwarmEvidenceRef,
 	SentinelSwarmLocalBoard,
 	SentinelSwarmLocalBoardItemKind,
 	SentinelSwarmMember,
 	SentinelSwarmObject,
+	SentinelSwarmPoolRole,
 	SentinelSwarmPost,
 	SentinelSwarmPostKind,
 	SentinelSwarmResourceLock,
@@ -62,7 +64,9 @@ import {
 	localBoardItemsFor,
 	localBoardKindLabel,
 } from "./swarm-local-board.ts";
+import { formatRolePoolSnapshot, poolRoleLabel, resolveMemberPoolRole, snapshotRolePool } from "./swarm-role-pool.ts";
 import type { SwarmScheduleSettings } from "./swarm-schedule.ts";
+import { formatTaskDagStatus } from "./swarm-task-dag.ts";
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -95,6 +99,8 @@ export interface SwarmBoardReadResult {
 	/** Present only for a Swarm coordinator's read; members never see the Goal. */
 	goal?: SentinelTeamGoal | null;
 	goalRoundLimit?: number;
+	/** Bounded attack-chain snapshot (verified facts first, hypotheses labelled unverified). */
+	attackChain?: string;
 }
 
 export interface SwarmCommonPort {
@@ -125,6 +131,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 	addMember(input: {
 		name: string;
 		role: "executor" | "verifier";
+		poolRole?: SentinelSwarmPoolRole | null;
 		groupName?: string | null;
 		presetId?: string | null;
 		workspace?: string | null;
@@ -132,10 +139,16 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		forkFrom?: string | null;
 		brief: string;
 	}): MaybePromise<{ member?: SentinelSwarmMember; post?: SentinelSwarmPost; error?: string }>;
+	/** Dynamically switch an idle member's Explorer/Worker profile (validated by the runtime). */
+	setPoolRole?(input: {
+		member: string;
+		poolRole: SentinelSwarmPoolRole;
+	}): MaybePromise<{ member?: SentinelSwarmMember; error?: string }>;
 	spawnGroup(input: {
 		members: Array<{
 			name: string;
 			role: "executor" | "verifier";
+			poolRole?: SentinelSwarmPoolRole | null;
 			groupName?: string | null;
 			presetId?: string | null;
 			workspace?: string | null;
@@ -154,6 +167,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 			scopeRules: string;
 			criteria: string[];
 			requiresReview: boolean;
+			dependsOn?: string[];
 			exclusiveResources?: string[];
 		}>;
 	}): MaybePromise<{
@@ -179,6 +193,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		exclusiveResources?: string[];
 		sourceArtifactId?: string | null;
 		sourceReviewId?: string | null;
+		dependsOn?: string[];
 	}): MaybePromise<{ assignment?: SentinelSwarmAssignment; post?: SentinelSwarmPost; error?: string }>;
 	createObject(input: {
 		kind?: string;
@@ -202,6 +217,7 @@ export interface SwarmCoordinatorPort extends SwarmCommonPort {
 		scopeRules?: string;
 		criteria?: string[];
 		requiresReview?: boolean;
+		dependsOn?: string[];
 		cancelReason?: string;
 	}): MaybePromise<{ assignment?: SentinelSwarmAssignment; error?: string }>;
 	readSubmissionInput(input: { section?: string; offset?: number; limit?: number; ruleId?: string }): string;
@@ -265,6 +281,7 @@ export interface SwarmLocalBoardPort {
 		status?: "open" | "blocked";
 		requires?: string[];
 		source?: "manual" | "auto" | "fork";
+		trust?: SentinelSwarmCredibility;
 	}): MaybePromise<SwarmLocalBoardResult>;
 	/** Optional atomic batch upsert (one revision bump / mirror sync). */
 	upsertLocalBoardItems?(input: {
@@ -276,6 +293,7 @@ export interface SwarmLocalBoardPort {
 			status?: "open" | "blocked";
 			requires?: string[];
 			source?: "manual" | "auto" | "fork";
+			trust?: SentinelSwarmCredibility;
 		}>;
 	}): MaybePromise<SwarmLocalBoardResult>;
 	/** Optional mixed batch (upsert/remove/conclude) with per-item results. */
@@ -292,6 +310,7 @@ export interface SwarmLocalBoardPort {
 		status?: "open" | "blocked";
 		requires?: string[];
 		source?: "manual" | "auto" | "fork";
+		trust?: SentinelSwarmCredibility;
 	}): MaybePromise<SwarmLocalBoardResult>;
 	removeLocalBoardItem(input: {
 		assignmentId?: string | null;
@@ -341,6 +360,7 @@ function formatBoardRead(
 	},
 ): string {
 	const sections: string[] = [];
+	if (result.attackChain?.trim()) sections.push(result.attackChain.trim());
 	if (options.artifactId) {
 		const artifact = result.artifacts.find((item) => item.id === options.artifactId);
 		if (!artifact) return `成果 ${options.artifactId} 不存在。`;
@@ -413,6 +433,14 @@ function formatBoardRead(
 			schedule: options.swarmSchedule,
 		})}`,
 	);
+	if (result.assignments.some((assignment) => (assignment.dependsOn?.length ?? 0) > 0)) {
+		sections.push(formatTaskDagStatus(result.assignments));
+	}
+	if (result.members.some((member) => member.poolRole)) {
+		sections.push(
+			formatRolePoolSnapshot(snapshotRolePool({ members: result.members, assignments: result.assignments })),
+		);
+	}
 	if (result.locks.length > 0) {
 		sections.push(
 			`【独占资源锁】\n${result.locks.map((lock) => `- ${lock.resourceKey}：@${lock.ownerName}${lock.assignmentId ? `（${lock.assignmentId}）` : ""}`).join("\n")}`,
@@ -585,6 +613,12 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 					? "Member role: 'executor' performs work and submits artifacts; 'verifier' independently checks evidence and reviews artifacts."
 					: "Member role: only 'executor' is allowed; independent verifiers are disabled for this run.",
 			}),
+			pool_role: Type.Optional(
+				Type.Union([Type.Literal("explorer"), Type.Literal("worker"), Type.Literal("validator")], {
+					description:
+						"Optional Explorer-Worker-Validator pool profile. Executors default to worker; verifiers are validator. Explorer is for recon/enumeration work and can be switched later.",
+				}),
+			),
 			group: Type.Optional(
 				Type.String({
 					maxLength: 48,
@@ -636,6 +670,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 			const res = await port.addMember({
 				name: params.name,
 				role: params.role,
+				...(params.pool_role ? { poolRole: params.pool_role } : {}),
 				groupName: params.group ?? null,
 				presetId: params.preset?.trim() || null,
 				workspace: explicitWorkspace ?? (workspaceSource ? params.name.trim() : null),
@@ -734,6 +769,11 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 								: "Member role; only 'executor' is allowed because independent verifiers are disabled for this run.",
 						}),
 					),
+					pool_role: Type.Optional(
+						Type.Union([Type.Literal("explorer"), Type.Literal("worker"), Type.Literal("validator")], {
+							description: "Optional pool profile: explorer, worker, or validator (default by role).",
+						}),
+					),
 					group: Type.Optional(
 						Type.String({ maxLength: 48, description: "Optional group handle for this member." }),
 					),
@@ -794,6 +834,12 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 							}),
 						),
 						exclusive_resources: Type.Optional(Type.Array(Type.String())),
+						depends_on: Type.Optional(
+							Type.Array(Type.String(), {
+								description:
+									"Optional prerequisite assignment ids. An id may refer to an existing assignment or one created earlier in this same batch order; the dependent owner is not woken until the prerequisites settle.",
+							}),
+						),
 					}),
 					{
 						maxItems: 32,
@@ -857,6 +903,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				return {
 					name: member.name,
 					role,
+					...(member.pool_role ? { poolRole: member.pool_role } : {}),
 					groupName: member.group?.trim() || params.group?.trim() || null,
 					presetId: member.preset?.trim() || params.preset?.trim() || null,
 					workspace: explicitWorkspace ?? autoWorkspace,
@@ -894,6 +941,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				}
 				const criteria = (task.criteria ?? []).map((item) => item.trim()).filter(Boolean);
 				tasks.push({
+					dependsOn: task.depends_on,
 					title,
 					objective,
 					owner,
@@ -1036,6 +1084,12 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 						"Optional review id this assignment is derived from; mutually exclusive with source_artifact_id.",
 				}),
 			),
+			depends_on: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Optional prerequisite assignment ids that must settle successfully (approved, or submitted without review) before this assignment is ready. Cycles and unknown ids are rejected.",
+				}),
+			),
 		}),
 		async execute(_id, params): Promise<AgentToolResult> {
 			port.toolCalled?.();
@@ -1053,6 +1107,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				exclusiveResources: params.exclusive_resources,
 				sourceArtifactId: params.source_artifact_id?.trim() || null,
 				sourceReviewId: params.source_review_id?.trim() || null,
+				dependsOn: params.depends_on,
 			});
 			if (res.error || !res.assignment) {
 				return {
@@ -1101,6 +1156,12 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 			cancel_reason: Type.Optional(
 				Type.String({ description: "When set, marks the assignment cancelled with this public reason." }),
 			),
+			depends_on: Type.Optional(
+				Type.Array(Type.String(), {
+					description:
+						"Replace this assignment's prerequisite assignment ids (task DAG edges). Cycles and unknown ids are rejected.",
+				}),
+			),
 		}),
 		async execute(_id, params): Promise<AgentToolResult> {
 			port.toolCalled?.();
@@ -1115,6 +1176,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 				scopeRules: params.scope_rules,
 				criteria: params.criteria,
 				requiresReview: verifiersEnabled ? params.requires_review : false,
+				dependsOn: params.depends_on,
 				cancelReason: params.cancel_reason?.trim() || undefined,
 			});
 			if (res.error || !res.assignment) {
@@ -1126,6 +1188,47 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 			}
 			return {
 				content: [{ type: "text", text: `已更新分工 ${res.assignment.id}（状态：${res.assignment.status}）。` }],
+				details: undefined,
+			};
+		},
+	});
+
+	const setPoolRole = defineTool({
+		name: "swarm_set_pool_role",
+		label: "Set pool role",
+		description:
+			"Switch a member's Explorer-Worker-Validator pool profile as the task DAG changes. Executors move between explorer (recon/enumeration) and worker (exploitation/artifact production); only verifier members can be validator, and a validator cannot cover its own assignment. Refused while the member is working mid-turn.",
+		parameters: Type.Object({
+			member: Type.String({ minLength: 1, description: "Member name/handle or id." }),
+			pool_role: Type.Union([Type.Literal("explorer"), Type.Literal("worker"), Type.Literal("validator")], {
+				description: "Target pool profile.",
+			}),
+		}),
+		async execute(_id, params): Promise<AgentToolResult> {
+			port.toolCalled?.();
+			if (!port.setPoolRole) {
+				return {
+					content: [{ type: "text", text: "更新角色池失败：当前运行时不支持角色池切换" }],
+					details: undefined,
+					isError: true,
+				};
+			}
+			const res = await port.setPoolRole({ member: params.member, poolRole: params.pool_role });
+			if (res.error || !res.member) {
+				return {
+					content: [{ type: "text", text: `更新角色池失败：${res.error ?? "未知错误"}` }],
+					details: undefined,
+					isError: true,
+				};
+			}
+			const effective = resolveMemberPoolRole(res.member);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `已将 @${res.member.name} 的角色池配置设为 ${effective ? poolRoleLabel(effective) : params.pool_role}。`,
+					},
+				],
 				details: undefined,
 			};
 		},
@@ -1584,6 +1687,7 @@ export function createSwarmCoordinatorTools(port: SwarmCoordinatorPort): ToolDef
 		removeMember,
 		assign,
 		updateAssignment,
+		setPoolRole,
 		objectTool,
 		readInput,
 		pause,
@@ -1810,6 +1914,20 @@ export function createLocalBoardTool(
 				}),
 			),
 			kind: Type.Optional(LocalBoardKindSchema),
+			trust: Type.Optional(
+				Type.Union(
+					[
+						Type.Literal("tool_output"),
+						Type.Literal("verified"),
+						Type.Literal("evidence_bound"),
+						Type.Literal("conjecture"),
+					],
+					{
+						description:
+							"Credibility tag for this entry: tool_output (raw tool result), verified, evidence_bound (conclusion citing evidence), or conjecture (unverified guess). Default is derived from source: auto=tool_output, manual=conjecture.",
+					},
+				),
+			),
 			key: Type.Optional(
 				Type.String({
 					maxLength: 64,
@@ -1861,6 +1979,20 @@ export function createLocalBoardTool(
 							}),
 						),
 						kind: Type.Optional(LocalBoardItemKindSchema),
+						trust: Type.Optional(
+							Type.Union(
+								[
+									Type.Literal("tool_output"),
+									Type.Literal("verified"),
+									Type.Literal("evidence_bound"),
+									Type.Literal("conjecture"),
+								],
+								{
+									description:
+										"Per-item credibility tag; tool output, verified fact, evidence-bound conclusion, or unverified conjecture.",
+								},
+							),
+						),
 						key: Type.String({ maxLength: 64 }),
 						content: Type.Optional(Type.String({ maxLength: LOCAL_BOARD_MAX_ITEM_CHARS })),
 						fact_key: Type.Optional(Type.String({ maxLength: 64 })),
@@ -1980,6 +2112,7 @@ export function createLocalBoardTool(
 						...(item.fact_key ? { factKey: item.fact_key.trim() } : {}),
 						...(item.status ? { status: item.status } : {}),
 						...(item.requires ? { requires: item.requires } : {}),
+						...(item.trust ? { trust: item.trust } : {}),
 					};
 				});
 				let board: SentinelSwarmLocalBoard | undefined;
@@ -2005,6 +2138,7 @@ export function createLocalBoardTool(
 						content: item.content as string,
 						...(item.status ? { status: item.status } : {}),
 						...(item.requires ? { requires: item.requires } : {}),
+						...(item.trust ? { trust: item.trust } : {}),
 					}));
 					const res = await port.upsertLocalBoardItems({ assignmentId, items: plain });
 					if (res.error || !res.board) return fail(`批量写入私有小黑板失败：${res.error ?? "未知错误"}`);
@@ -2054,6 +2188,7 @@ export function createLocalBoardTool(
 									intentKey: item.key,
 									factKey: item.factKey,
 									content: item.content,
+									...(item.trust ? { trust: item.trust } : {}),
 								});
 							} else {
 								if (!item.kind)
@@ -2066,6 +2201,7 @@ export function createLocalBoardTool(
 									content: item.content,
 									...(item.status ? { status: item.status } : {}),
 									...(item.requires ? { requires: item.requires } : {}),
+									...(item.trust ? { trust: item.trust } : {}),
 								});
 							}
 							if (lastRes.error) throw new Error(lastRes.error);
@@ -2130,6 +2266,7 @@ export function createLocalBoardTool(
 					intentKey: key,
 					factKey,
 					content,
+					...(params.trust ? { trust: params.trust } : {}),
 				});
 				if (res.error || !res.board) return fail(`结案私有小黑板意图失败：${res.error ?? "未知错误"}`);
 				return {
@@ -2178,6 +2315,7 @@ export function createLocalBoardTool(
 				content,
 				...(params.status !== undefined ? { status: params.status } : {}),
 				...(params.requires !== undefined ? { requires: params.requires } : {}),
+				...(params.trust ? { trust: params.trust } : {}),
 			});
 			if (res.error || !res.board) return fail(`写入私有小黑板失败：${res.error ?? "未知错误"}`);
 			return {

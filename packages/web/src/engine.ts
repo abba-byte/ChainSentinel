@@ -28,6 +28,8 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { createApiModelReadTools, type ModelingReadPort } from "./apimodel-tool.ts";
+import { buildAttackChainSnapshot } from "./attack-chain.ts";
+import { type AttackChainPort, createAttackChainTools } from "./attack-chain-tools.ts";
 import { parseCodeReproductionResult } from "./code-reproduction.ts";
 import type { CredentialStore } from "./credential-store.ts";
 import { createCredentialTools, SessionCredentialAccess } from "./credential-tool.ts";
@@ -110,11 +112,13 @@ import type {
 	SentinelSwarmLocalBoard,
 	SentinelSwarmLocalBoardItem,
 	SentinelSwarmMember,
+	SentinelSwarmPoolRole,
 	SentinelSwarmPost,
 	SentinelSwarmPostKind,
 	SentinelTeamGoal,
 	SentinelVulnSummary,
 } from "./protocol.ts";
+import { createReasoningTrace, type ReasoningTraceInput, type ReasoningTraceKind } from "./reasoning-trace.ts";
 import { reportTemplatePrompt, resolveReportTemplate } from "./report-templates.ts";
 import type { AnyReportTemplateSnapshot } from "./report-types.ts";
 import { engineWorkspaceSegment, type MemberSessionOptions } from "./sentinel-session.ts";
@@ -180,7 +184,10 @@ import {
 	TEAM_VERIFIER_APPEND_PROMPT,
 	VERIFIER_APPEND_PROMPT,
 } from "./swarm-member-runner.ts";
+import { planRoleTransitions, resolveMemberPoolRole, validateRoleTransition } from "./swarm-role-pool.ts";
+import { type RuntimeGuardVerdict, RuntimeToolGuard, runtimeGuardMessage } from "./swarm-runtime-guard.ts";
 import { swarmScheduleDefaults, validateSwarmScheduleSettings } from "./swarm-schedule.ts";
+import { evaluateTaskReadiness, isAssignmentOpen, newlyReadyAssignments } from "./swarm-task-dag.ts";
 import {
 	createLocalBoardTool,
 	createSwarmCoordinatorTools,
@@ -401,6 +408,8 @@ export class EngineManager {
 	private readonly store: EngineStore;
 	private readonly hooks: EngineHooks;
 	private readonly acquireMemberSession: RuntimeAcquireMemberSession;
+	/** Deterministic runtime tool guard: risk policy, loop protection, rate limit. */
+	private readonly runtimeGuard = new RuntimeToolGuard();
 	private readonly live = new Map<string, EngineLive>();
 	/** Last signature written per mirror file path; unchanged mirrors are skipped. */
 	private readonly mirrorSignatures = new Map<string, string>();
@@ -1606,6 +1615,7 @@ export class EngineManager {
 					posts: claimed.posts,
 					assignments: entry.engine.assignments,
 					unconfirmedWrites,
+					attackChainSnapshot: this.attackChainSnapshot(entry, 1600),
 				}),
 			].join("\n\n");
 
@@ -3892,7 +3902,17 @@ export class EngineManager {
 				memberSessionId: input.memberSessionId,
 				...(forkFromSessionId ? { forkFromSessionId } : {}),
 				reopen: input.reopen,
-				memberTools: this.createMemberSwarmTools(entry, latestMember),
+				memberTools: [
+					...this.createMemberSwarmTools(entry, latestMember),
+					...createAttackChainTools(
+						this.attackChainPort(entry, {
+							name: latestMember.name,
+							role: latestMember.role,
+						}),
+					),
+				],
+				runtimeGuard: (toolName, args) => this.runtimeGuardVerdict(entry, latestMember.id, toolName, args),
+				guardMessage: (verdict) => this.guardMessage(verdict, true),
 				...(subagentLocalBoardPrompt ? { subagentLocalBoardPrompt } : {}),
 				...(memberLocalBoardPort
 					? {
@@ -3954,6 +3974,14 @@ export class EngineManager {
 					body: input.body,
 					explicitMentions: input.mentions,
 					evidenceRefs: input.evidenceRefs,
+				});
+				this.trace(entry, {
+					kind: "post",
+					actor: { role: liveMember.role, name: liveMember.name, memberId: liveMember.id },
+					summary: `黑板 #${post.seq}（${post.credibility ?? "unclassified"}）：${input.body.slice(0, 300)}`,
+					evidenceRefs: post.evidenceRefs,
+					decision: post.credibility ?? null,
+					data: { postSeq: post.seq, mentions: post.mentions.map((item) => item.raw) },
 				});
 				this.schedule();
 				return { post };
@@ -4099,6 +4127,7 @@ export class EngineManager {
 					if (!liveMember || liveMember.status === "removed") return { error: "成员已移除" };
 					if (liveMember.role !== "verifier") return { error: "只有验证者可以提交独立复核" };
 					try {
+						const beforeReview = this.store.listAssignments(entry.engine.id);
 						const { review, artifact, assignment } = this.store.submitReview({
 							engineId: entry.engine.id,
 							artifactId: input.artifactId,
@@ -4140,7 +4169,23 @@ export class EngineManager {
 							artifactId: artifact.id,
 							reviewId: review.id,
 						});
+						const votes = this.store
+							.listReviews(entry.engine.id)
+							.filter((item) => item.artifactId === artifact.id && item.artifactVersion === artifact.version)
+							.map((item) => `${item.verifierName}:${item.verdict}`);
+						this.trace(entry, {
+							kind: "review",
+							actor: { role: "verifier", name: liveMember.name, memberId: liveMember.id },
+							summary: `独立复核 ${review.verdict}：${review.summary}`,
+							assignmentId: assignment.id,
+							artifactId: artifact.id,
+							reviewId: review.id,
+							evidenceRefs: review.checkedEvidence,
+							decision: review.verdict,
+							data: { votes, assignmentStatus: assignment.status },
+						});
 						this.schedule();
+						if (assignment.status === "approved") this.wakeNewlyReady(entry, beforeReview);
 						return { review, post };
 					} catch (error) {
 						return { error: errorText(error) };
@@ -4165,6 +4210,7 @@ export class EngineManager {
 				if (!liveMember || liveMember.status === "removed") return { error: "成员已移除" };
 				if (liveMember.role !== "executor") return { error: "只有执行者可以提交候选成果" };
 				try {
+					const beforeSubmit = this.store.listAssignments(entry.engine.id);
 					const { artifact, assignment } = this.store.submitArtifact({
 						engineId: entry.engine.id,
 						assignmentId: input.assignmentId,
@@ -4214,7 +4260,17 @@ export class EngineManager {
 						assignmentId: assignment.id,
 						artifactId: artifact.id,
 					});
+					this.trace(entry, {
+						kind: "artifact",
+						actor: { role: "executor", name: liveMember.name, memberId: liveMember.id },
+						summary: `提交候选成果 v${artifact.version}：${artifact.summary}`,
+						assignmentId: assignment.id,
+						artifactId: artifact.id,
+						evidenceRefs: artifact.evidenceRefs,
+						decision: artifact.status,
+					});
 					this.schedule();
+					if (!assignment.requiresReview) this.wakeNewlyReady(entry, beforeSubmit);
 					if (this.localBoardEnabled(entry.engine)) {
 						const refs = artifact.evidenceRefs.map((ref) => ref.ref).join(", ");
 						this.captureLocalBoardFact(entry, liveMember, {
@@ -4253,12 +4309,33 @@ export class EngineManager {
 		});
 	}
 
+	/** Bounded attack-chain summary for long-context recovery; empty when the chain is unused. */
+	private attackChainSnapshot(entry: EngineLive, maxChars: number): string | undefined {
+		try {
+			const graph = this.store.getAttackChain(entry.engine.id);
+			if (graph.branches.length === 0 && graph.nodes.length === 0) return undefined;
+			return buildAttackChainSnapshot(graph, { maxChars });
+		} catch {
+			return undefined;
+		}
+	}
+
+	private attackChainPort(entry: EngineLive, actor: { name: string; role: string }): AttackChainPort {
+		return {
+			read: () => this.store.getAttackChain(entry.engine.id),
+			revision: () => this.store.getAttackChainRevision(entry.engine.id),
+			save: (graph, expectedRevision) => this.store.saveAttackChain(entry.engine.id, graph, expectedRevision),
+			actor: () => actor,
+		};
+	}
+
 	private readBoardForTool(
 		engineId: string,
 		input: { afterSeq?: number; limit?: number },
 		includeGoal = false,
 	): SwarmBoardReadResult {
 		const engine = this.store.getEngine(engineId);
+		const chain = this.store.getAttackChain(engineId);
 		return {
 			members: this.store.listMembers(engineId),
 			objects: this.store.listObjects(engineId),
@@ -4267,6 +4344,9 @@ export class EngineManager {
 			reviews: this.store.listReviews(engineId),
 			locks: this.store.listResourceLocks(engineId),
 			posts: this.store.listPosts(engineId, { afterSeq: input.afterSeq ?? 0, limit: input.limit ?? 30 }),
+			...(chain.branches.length > 0 || chain.nodes.length > 0
+				? { attackChain: buildAttackChainSnapshot(chain, { maxChars: 2000 }) }
+				: {}),
 			...(includeGoal
 				? {
 						goal: engine?.goal ?? null,
@@ -4277,6 +4357,99 @@ export class EngineManager {
 	}
 
 	// --- coordinator ---------------------------------------------------------
+
+	// --- reasoning trace & runtime guard --------------------------------------
+
+	/** Append one reasoning-chain trace entry; never throws into the run. */
+	private trace(
+		entry: EngineLive,
+		input: Omit<ReasoningTraceInput, "engineId" | "kind"> & { kind: ReasoningTraceKind },
+	): void {
+		try {
+			createReasoningTrace(this.agentDir, entry.engine.id).append({ ...input, engineId: entry.engine.id });
+		} catch {
+			// Trace loss must not break scheduling or tool execution.
+		}
+	}
+
+	/**
+	 * Deterministic guard in front of a tool call. Catastrophic calls are denied;
+	 * high-risk calls are held for the operator, or blocked with a report-to-
+	 * coordinator message in an unattended member session; loops and rate bursts
+	 * are blocked. Any block is traced with the rule that fired.
+	 */
+	private runtimeGuardVerdict(
+		entry: EngineLive,
+		memberId: string,
+		toolName: string,
+		args: unknown,
+	): RuntimeGuardVerdict {
+		const verdict = this.runtimeGuard.evaluate({ sessionKey: `${entry.engine.id}:${memberId}`, toolName, args });
+		if (verdict.decision === "block") {
+			const member = this.store.getMember(memberId);
+			this.trace(entry, {
+				kind: "risk",
+				actor: { role: member?.role ?? "executor", name: member?.name ?? memberId, memberId },
+				summary: `运行时护栏阻断 ${toolName}：${verdict.reason ?? ""}`,
+				decision: "block",
+				data: {
+					rule: verdict.ruleId,
+					guard: verdict.kind,
+					tool: toolName,
+					signature: verdict.signature,
+				},
+			});
+		}
+		return verdict;
+	}
+
+	private guardMessage(verdict: RuntimeGuardVerdict, unattended: boolean): string {
+		return runtimeGuardMessage(verdict, unattended);
+	}
+
+	/**
+	 * Wake owners whose dependencies just settled. A plain reminder post names its
+	 * recipient explicitly (never inline), so only that owner is notified. The
+	 * caller passes the board state from before the settling action.
+	 */
+	private wakeNewlyReady(entry: EngineLive, previous: readonly SentinelSwarmAssignment[]): void {
+		try {
+			const assignments = this.store.listAssignments(entry.engine.id);
+			const ready = newlyReadyAssignments(previous, assignments);
+			if (ready.length === 0) return;
+			const byId = new Map(assignments.map((assignment) => [assignment.id, assignment]));
+			const coord = coordinatorOf(this.store.getEngine(entry.engine.id) ?? entry.engine);
+			for (const assignmentId of ready) {
+				const assignment = byId.get(assignmentId);
+				if (!assignment) continue;
+				const owner = this.store.getMember(assignment.ownerMemberId);
+				if (!owner || owner.status === "removed") continue;
+				const post = this.publishPost(entry, {
+					authorMemberId: coord?.id ?? null,
+					authorName: coord?.name ?? "coordinator",
+					authorRole: "coordinator",
+					kind: "message",
+					body: [
+						`【依赖已满足】${assignment.id}「${assignment.title}」的前置分工已完成，现在可以开始。`,
+						`负责人：@${owner.name}；任务说明见该分工的黑板记录，完成后提交候选成果。`,
+					].join("\n"),
+					explicitMentions: [owner.handle],
+					assignmentId: assignment.id,
+				});
+				this.trace(entry, {
+					kind: "unblock",
+					actor: { role: "system", name: "engine" },
+					summary: `前置分工完成，唤醒 ${assignment.id} 负责人 @${owner.name}`,
+					assignmentId: assignment.id,
+					decision: "ready",
+					data: { postId: post.id, postSeq: post.seq },
+				});
+			}
+			this.schedule();
+		} catch {
+			// Dependency wake-ups are best-effort; the coordinator still sees the DAG.
+		}
+	}
 
 	private coordinatorPort(entry: EngineLive): SwarmCoordinatorPort {
 		const lifecycle = entry.lifecycle;
@@ -4310,6 +4483,7 @@ export class EngineManager {
 			exclusiveResources?: string[];
 			sourceArtifactId?: string | null;
 			sourceReviewId?: string | null;
+			dependsOn?: string[];
 		}): {
 			assignment: SentinelSwarmAssignment;
 			post: SentinelSwarmPost;
@@ -4332,6 +4506,7 @@ export class EngineManager {
 					requiresReview: input.requiresReview,
 					sourceArtifactId: input.sourceArtifactId ?? null,
 					sourceReviewId: input.sourceReviewId ?? null,
+					dependsOn: input.dependsOn,
 				});
 				const claimedKeys: string[] = [];
 				for (const rawKey of input.exclusiveResources ?? []) {
@@ -4356,10 +4531,13 @@ export class EngineManager {
 					: assignment.sourceReviewId
 						? `｜派生自复核：${assignment.sourceReviewId}`
 						: "";
+				const dependencyList = assignment.dependsOn ?? [];
+				const dependencyLine =
+					dependencyList.length > 0 ? `｜前置分工：${dependencyList.join("、")}（完成后才会唤醒）` : "";
 				// Mention ONLY the owner so the verifier stays asleep (zero tokens) until an artifact is submitted.
 				const body = [
 					`【公开分工 ${assignment.id}】「${assignment.title}」`,
-					`负责人：@${input.owner.name}${input.verifier ? `｜独立验证者：${input.verifier.name}（成果提交后自动唤醒）` : ""}${object ? `｜对象：${object.label}` : assignment.target ? `｜目标：${assignment.target}` : ""}${sourceLine}`,
+					`负责人：@${input.owner.name}${input.verifier ? `｜独立验证者：${input.verifier.name}（成果提交后自动唤醒）` : ""}${object ? `｜对象：${object.label}` : assignment.target ? `｜目标：${assignment.target}` : ""}${sourceLine}${dependencyLine}`,
 					`事项类型：${assignmentKindLabel(assignment.kind)}${assignment.requiresReview ? "｜需独立复核" : "｜免复核"}`,
 					`任务说明：\n${assignment.objective}`,
 					...(assignment.scopeRules ? [`范围与禁止项：\n${assignment.scopeRules}`] : []),
@@ -4382,18 +4560,102 @@ export class EngineManager {
 				return { assignment, post, deliveries };
 			});
 		};
+		// Task DAG enforcement, read-side: a post that would wake an owner of a
+		// dependent assignment is held back while its prerequisites are still open,
+		// except the one item whose turn it already is. Returns notified delivery ids.
+		const gateDagDeliveries = (
+			post: SentinelSwarmPost,
+			deliveries: ReturnType<EngineStore["createPostAndDeliveries"]>["deliveries"],
+		): { deliveries: typeof deliveries; meta: string } => {
+			if (deliveries.length === 0) return { deliveries, meta: "" };
+			const assignments = this.store.listAssignments(entry.engine.id);
+			const readiness = evaluateTaskReadiness(assignments);
+			{
+				// A post naming an owner of a not-yet-ready assignment (its own
+				// assignment post, or any mention) would start dependent work; hold
+				// that delivery until the prerequisites settle.
+				const blockedOwners = new Set(
+					readiness.blocked
+						.map((item) => this.store.getAssignment(item.assignmentId))
+						.filter((assignment): assignment is SentinelSwarmAssignment => Boolean(assignment))
+						.filter((assignment) => isAssignmentOpen(assignment))
+						.map((assignment) => assignment.ownerMemberId),
+				);
+				if (blockedOwners.size === 0) return { deliveries, meta: "" };
+				const notified = new Set(this.store.listNotifiedMemberIds(post.id));
+				// Only the owner's own assignment post counts as the start of that
+				// assignment; an assignment still waiting on prerequisites posts a
+				// held notice instead, so this post is not its turn.
+				const assignmentPostFor = (memberId: string): boolean => {
+					if (!post.assignmentId) return false;
+					const assignment = this.store.getAssignment(post.assignmentId);
+					return assignment?.ownerMemberId === memberId && assignment.id === post.assignmentId;
+				};
+				const heldOwners: string[] = [];
+				const keptOwners = deliveries.filter((delivery) => {
+					if (!blockedOwners.has(delivery.recipientMemberId)) return true;
+					const member = this.store.getMember(delivery.recipientMemberId);
+					if (member?.role === "coordinator") return true;
+					// The member already knows this assignment and is asking for a
+					// prerequisite's progress, not starting dependent work.
+					if (notified.has(delivery.recipientMemberId) && !assignmentPostFor(delivery.recipientMemberId)) {
+						const waitingAssignment = readiness.blocked.find((item) => {
+							const assignment = this.store.getAssignment(item.assignmentId);
+							return assignment?.ownerMemberId === delivery.recipientMemberId;
+						});
+						// A post about a different ready assignment the member also owns
+						// is that assignment's turn, not this blocked one.
+						if (post.assignmentId !== waitingAssignment?.assignmentId) return true;
+						heldOwners.push(
+							`@${member?.name ?? delivery.recipientMemberId} 等待 ${waitingAssignment ? waitingAssignment.missing.join("、") : "前置分工"}`,
+						);
+						return false;
+					}
+					const waiting = readiness.blocked.find((item) => {
+						const assignment = this.store.getAssignment(item.assignmentId);
+						return assignment?.ownerMemberId === delivery.recipientMemberId;
+					});
+					heldOwners.push(
+						`@${member?.name ?? delivery.recipientMemberId} 等待 ${waiting ? waiting.missing.join("、") : "前置分工"}`,
+					);
+					return false;
+				});
+				return {
+					deliveries: keptOwners,
+					meta: heldOwners.length > 0 ? `任务 DAG：${heldOwners.join("；")}，前置分工完成后再唤醒。` : "",
+				};
+			}
+		};
 		const emitPublishedPosts = (
 			published: ReadonlyArray<{
 				post: SentinelSwarmPost;
 				deliveries: ReturnType<EngineStore["createPostAndDeliveries"]>["deliveries"];
 			}>,
 		): void => {
-			for (const { deliveries } of published) {
-				for (const delivery of deliveries) {
+			for (const item of published) {
+				const gated = gateDagDeliveries(item.post, item.deliveries);
+				if (gated.meta) {
+					this.publishPost(entry, {
+						authorMemberId: null,
+						authorName: "system",
+						authorRole: "system",
+						kind: "system",
+						body: `【任务 DAG 提示】${gated.meta}`,
+						assignmentId: item.post.assignmentId ?? null,
+					});
+				}
+				for (const delivery of item.deliveries) {
 					const recipient = this.store.getMember(delivery.recipientMemberId);
-					if (recipient && recipient.status === "waiting" && isErrorHeld(recipient)) {
+					if (!recipient) continue;
+					if (recipient.status === "waiting" && isErrorHeld(recipient)) {
 						this.store.updateMember(recipient.id, { stateReason: "idle", stateDetail: null });
 					}
+				}
+				// Held deliveries are skipped: the dependent owner is woken by the
+				// dependency-settled reminder instead.
+				for (const delivery of item.deliveries) {
+					if (gated.deliveries.includes(delivery)) continue;
+					this.store.skipDelivery(delivery.id);
 				}
 			}
 			entry.engine = this.store.getEngine(entry.engine.id) ?? entry.engine;
@@ -4477,6 +4739,11 @@ export class EngineManager {
 						presetId: choice.preset?.id ?? null,
 						presetName: choice.preset?.name ?? null,
 						workspace: workspaceSlug,
+						poolRole:
+							input.poolRole &&
+							(input.poolRole === "validator" ? input.role === "verifier" : input.role === "executor")
+								? input.poolRole
+								: null,
 					});
 					const coord = coordinator();
 					const createdPost = this.store.createPostAndDeliveries({
@@ -4519,6 +4786,7 @@ export class EngineManager {
 					name: string;
 					handle: string;
 					role: "executor" | "verifier";
+					poolRole: SentinelSwarmPoolRole | null;
 					groupName: string | null;
 					presetId: string | null;
 					presetName: string | null;
@@ -4587,6 +4855,11 @@ export class EngineManager {
 						name: parsed.name,
 						handle: parsed.handle,
 						role: spec.role,
+						poolRole:
+							spec.poolRole &&
+							(spec.poolRole === "validator" ? spec.role === "verifier" : spec.role === "executor")
+								? spec.poolRole
+								: null,
 						groupName: spec.groupName ?? null,
 						presetId: choice.preset?.id ?? null,
 						presetName: choice.preset?.name ?? null,
@@ -4629,6 +4902,7 @@ export class EngineManager {
 					criteria: string[];
 					requiresReview: boolean;
 					exclusiveResources?: string[];
+					dependsOn?: string[];
 				};
 				const preparedTasks: PreparedTask[] = [];
 				for (const [index, task] of input.tasks.entries()) {
@@ -4716,6 +4990,7 @@ export class EngineManager {
 						criteria: task.criteria,
 						requiresReview: verifiersEnabled ? task.requiresReview : false,
 						exclusiveResources: task.exclusiveResources,
+						dependsOn: task.dependsOn,
 					});
 				}
 				const err = await this.ensureExecution(entry, lifecycle);
@@ -4757,6 +5032,7 @@ export class EngineManager {
 								role: plan.role,
 								name: plan.name,
 								handle: plan.handle,
+								poolRole: plan.poolRole,
 								groupName: plan.groupName,
 								presetId: plan.presetId,
 								presetName: plan.presetName,
@@ -4848,6 +5124,7 @@ export class EngineManager {
 									criteria: task.criteria,
 									requiresReview: verifiersEnabled ? task.requiresReview : false,
 									exclusiveResources: task.exclusiveResources,
+									dependsOn: task.dependsOn,
 								});
 							} catch (error) {
 								throw new Error(`第 ${task.index + 1} 项任务「${task.title}」创建失败：${errorText(error)}`);
@@ -5037,6 +5314,7 @@ export class EngineManager {
 						exclusiveResources: input.exclusiveResources,
 						sourceArtifactId,
 						sourceReviewId,
+						dependsOn: input.dependsOn,
 					});
 				} catch (error) {
 					return { error: errorText(error) };
@@ -5045,8 +5323,57 @@ export class EngineManager {
 				if (this.localBoardEnabled(entry.engine)) {
 					this.ensureLocalBoardForAssignment(entry.engine.id, issued.assignment.id);
 				}
+				this.trace(entry, {
+					kind: "assignment",
+					actor: { role: "coordinator", name: coordinator().name },
+					summary: `发布分工 ${issued.assignment.id}「${issued.assignment.title}」给 @${issued.assignment.ownerName}`,
+					assignmentId: issued.assignment.id,
+					decision: issued.assignment.status,
+					data: {
+						dependsOn: issued.assignment.dependsOn ?? [],
+						requiresReview: issued.assignment.requiresReview,
+						sourceArtifactId: issued.assignment.sourceArtifactId,
+						sourceReviewId: issued.assignment.sourceReviewId,
+					},
+				});
 				this.schedule();
 				return { assignment: issued.assignment, post: issued.post };
+			},
+			setPoolRole: async (input) => {
+				const err = await this.ensureExecution(entry, lifecycle);
+				if (err) return { error: err };
+				const member = this.findMember(entry.engine.id, input.member);
+				if (!member) return { error: `成员「${input.member}」不存在` };
+				if (member.status === "removed") return { error: `成员 @${member.name} 已被移除` };
+				if (member.role === "coordinator") return { error: "协调者不属于角色池，不能切换角色" };
+				if (member.status === "working") {
+					return { error: `成员 @${member.name} 正在执行中，请等本轮结束进入等待态后再切换角色` };
+				}
+				if (this.store.getMemberRuntimeState(member.id).errorStreak > 0) {
+					return { error: `成员 @${member.name} 处于错误等待状态，请先处理错误` };
+				}
+				if (entry.runners.has(member.id)) {
+					return { error: `成员 @${member.name} 正在执行中，请等本轮结束进入等待态后再切换角色` };
+				}
+				const rejected = validateRoleTransition({
+					member,
+					to: input.poolRole,
+					assignments: this.store.listAssignments(entry.engine.id),
+					verifiersEnabled: this.verifiersEnabled(entry.engine),
+				});
+				if (rejected) return { error: rejected };
+				const previous = resolveMemberPoolRole(member);
+				const updated = this.store.updateMember(member.id, { poolRole: input.poolRole });
+				entry.engine = this.store.getEngine(entry.engine.id) ?? entry.engine;
+				this.hooks.onChange(entry.engine);
+				this.trace(entry, {
+					kind: "other",
+					actor: { role: "coordinator", name: coordinator().name },
+					summary: `角色池切换 @${member.name}：${previous ?? "默认"} → ${input.poolRole}`,
+					decision: input.poolRole,
+					data: { memberId: member.id },
+				});
+				return updated ? { member: updated } : { error: "角色池更新读取失败" };
 			},
 			updateAssignment: async (input) => {
 				const existing = this.store.getAssignment(input.assignmentId);
@@ -5110,6 +5437,12 @@ export class EngineManager {
 				if (input.criteria !== undefined) patch.criteria = input.criteria;
 				if (input.requiresReview !== undefined)
 					patch.requiresReview = verifiersEnabled ? input.requiresReview : false;
+				if (input.dependsOn !== undefined) {
+					const unchecked = input.dependsOn.map((item) => item.trim()).filter(Boolean);
+					const unknown = unchecked.find((id) => !this.store.getAssignment(id));
+					if (unknown) return { error: `依赖的分工 ${unknown} 不存在` };
+					patch.dependsOn = [...new Set(unchecked)];
+				}
 
 				const updated = this.store.runInTransaction(() => {
 					const saved = this.store.updateAssignment(existing.id, patch);
@@ -5558,7 +5891,12 @@ export class EngineManager {
 			],
 		});
 		await resourceLoader.reload();
-		const coordinatorTools = createSwarmCoordinatorTools(this.coordinatorPort(entry));
+		const coordinatorTools = [
+			...createSwarmCoordinatorTools(this.coordinatorPort(entry)),
+			...createAttackChainTools(
+				this.attackChainPort(entry, { name: coord?.name ?? "coordinator", role: "coordinator" }),
+			),
+		];
 		const created = await createAgentSession({
 			cwd: project.cwd,
 			agentDir: this.agentDir,
@@ -5634,6 +5972,7 @@ export class EngineManager {
 			member: coord,
 			posts: claimed.posts,
 			assignments: this.store.listAssignments(entry.engine.id),
+			attackChainSnapshot: this.attackChainSnapshot(entry, 2400),
 		});
 		let promptText = text;
 		let wakeSignature: string | undefined;
@@ -5652,7 +5991,40 @@ export class EngineManager {
 		if (await this.promptCoordinator(entry, promptText)) {
 			if (wakeSignature) this.commitCoordinatorPlaybookWakeSignature(entry, wakeSignature);
 			this.store.ackDeliveries(ids);
+			// Deterministic role-pool rebalance: after every coordinator turn the
+			// engine moves idle executors to the profile ready work actually needs,
+			// independent of the model remembering to do it.
+			this.rebalanceRolePool(entry);
 		} else this.store.requeueDeliveries(ids);
+	}
+
+	private rebalanceRolePool(entry: EngineLive): void {
+		try {
+			const engine = this.store.getEngine(entry.engine.id) ?? entry.engine;
+			if (engine.status !== "running" || engine.verifiersEnabled === false) return;
+			const members = this.store.listMembers(engine.id);
+			const assignments = this.store.listAssignments(engine.id);
+			const transitions = planRoleTransitions({ members, assignments, maxTransitions: 2 });
+			for (const transition of transitions) {
+				const member = members.find((item) => item.id === transition.memberId);
+				if (!member || member.status !== "waiting") continue;
+				const updated = this.store.updateMember(member.id, { poolRole: transition.to });
+				if (!updated) continue;
+				this.trace(entry, {
+					kind: "other",
+					actor: { role: "system", name: "engine" },
+					summary: `角色池自动调整 @${member.name}：${transition.from} → ${transition.to}（${transition.reason}）`,
+					decision: transition.to,
+					data: { memberId: member.id, from: transition.from },
+				});
+			}
+			if (transitions.length > 0) {
+				entry.engine = this.store.getEngine(engine.id) ?? entry.engine;
+				this.hooks.onChange(entry.engine);
+			}
+		} catch {
+			// Rebalancing is best-effort; it must never block notifications.
+		}
 	}
 
 	/**
@@ -6618,6 +6990,22 @@ function buildTeamCoordinatorBrief(
 		"- 确实因外部条件无法推进时，调用 swarm_goal_blocked 写明原因与已尝试的证据，随后用 swarm_finish 在结论中写明阻塞。",
 		"- 收尾门槛：未设定 Goal 或 Goal 仍为进行中时，swarm_finish 会被拒绝；只有 Goal 已达成或已上报阻塞后才能收尾。",
 		`- 自动续跑：团队静默且 Goal 未达成时系统自动发起续跑轮次，上限为 ${normalizeTeamGoalRoundLimit(engine.limits.roundLimit)} 轮（复用单工程轮数配置）；达到上限或连续 ${TEAM_GOAL_NO_PROGRESS_LIMIT} 轮没有任何新进展（${verifiersEnabled ? "没有新消息、成果、复核或分工变化" : "没有新消息、成果或分工变化"}）会暂停并等待操作员。`,
+		"任务 DAG（依赖调度）：",
+		"- 用 swarm_assign 的 depends_on 声明前置分工：前置分工结案（复核通过，或免复核提交）之前，依赖分工的负责人不会被唤醒；系统在前置结案后自动唤醒依赖负责人。",
+		"- 相互独立的侦察、验证方向并行安排；需要上一步结论才能开展的工作必须写进 depends_on，不要靠成员自己猜顺序。循环、未知 id 与自依赖会被拒绝；用 swarm_update_assignment 调整依赖。",
+		"- swarm_read_board 的【任务 DAG】给出可执行、等待前置与依赖关系，安排下一步前先看它。",
+		"",
+		"动态角色池（探索者-执行者-验证者）：",
+		"- 执行者默认是 worker（利用与成果产出）；侦察、枚举、画像类成员用 swarm_add_member 的 pool_role='explorer'，或在空闲时用 swarm_set_pool_role 切换（只能切换空闲等待成员，执行中或错误等待的成员会拒绝）。",
+		"- validator 只能由验证者成员承担；系统会在每轮协调后按就绪分工的供给/需求自动调整空闲执行者，你仍可在黑板读取中看到【角色池】的供给/需求与缺口。",
+		"",
+		"攻击链（结构化推理）：",
+		"- 工程内每个成员都能用 attack_chain_add 在 kill-chain 阶段记录假设；假设默认是「未验证猜想」。只有 attack_chain_verify 附带 evidence_refs 与真实工具调用 ID 才能确认为事实，其他成员不能把未验证猜想当作前提。",
+		"- 多方向探索用 attack_chain_branch create 开分支；确认的节点用 merge 合入主线，未验证假设留在已关闭分支。深入下一阶段前先 attack_chain_checkpoint，未通过就先补齐证据或否定无价值分支。",
+		"",
+		"可信度与证据：",
+		"- 黑板帖子会带可信度：猜想（未验证）/证据绑定/已验证；成员只应引用「证据绑定」或「已验证」内容作为前提。",
+		"- 发现类成果必须附带 evidence_refs，否则复核无法通过。",
 		"",
 		"Swarm 协作规则：",
 		verifiersEnabled
@@ -6733,6 +7121,22 @@ export function buildCoordinatorBrief(
 		"- 确实因外部条件无法推进时，调用 swarm_goal_blocked 写明原因与已尝试的证据，随后用 swarm_finish 在总报告中写明阻塞。",
 		"- 收尾门槛：未设定 Goal 或 Goal 仍为进行中时，swarm_finish 会被拒绝；只有 Goal 已达成或已上报阻塞后才能收尾。",
 		`- 自动续跑：团队静默且 Goal 未达成时系统自动发起续跑轮次，上限为 ${normalizeTeamGoalRoundLimit(engine.limits.roundLimit)} 轮；达到上限或连续 ${TEAM_GOAL_NO_PROGRESS_LIMIT} 轮没有任何新进展（${verifiersEnabled ? "没有新消息、成果、复核或分工变化" : "没有新消息、成果或分工变化"}）会暂停并等待操作员。`,
+		"任务 DAG（依赖调度）：",
+		"- 用 swarm_assign 的 depends_on 声明前置分工：前置分工结案（复核通过，或免复核提交）之前，依赖分工的负责人不会被唤醒；系统在前置结案后自动唤醒依赖负责人。",
+		"- 相互独立的侦察、验证方向并行安排；需要上一步结论才能开展的工作必须写进 depends_on，不要靠成员自己猜顺序。循环、未知 id 与自依赖会被拒绝；用 swarm_update_assignment 调整依赖。",
+		"- swarm_read_board 的【任务 DAG】给出可执行、等待前置与依赖关系，安排下一步前先看它。",
+		"",
+		"动态角色池（探索者-执行者-验证者）：",
+		"- 执行者默认是 worker（利用与成果产出）；侦察、枚举、画像类成员用 swarm_add_member 的 pool_role='explorer'，或在空闲时用 swarm_set_pool_role 切换（只能切换空闲等待成员，执行中或错误等待的成员会拒绝）。",
+		"- validator 只能由验证者成员承担；系统会在每轮协调后按就绪分工的供给/需求自动调整空闲执行者，你仍可在黑板读取中看到【角色池】的供给/需求与缺口。",
+		"",
+		"攻击链（结构化推理）：",
+		"- 工程内每个成员都能用 attack_chain_add 在 kill-chain 阶段记录假设；假设默认是「未验证猜想」。只有 attack_chain_verify 附带 evidence_refs 与真实工具调用 ID 才能确认为事实，其他成员不能把未验证猜想当作前提。",
+		"- 多方向探索用 attack_chain_branch create 开分支；确认的节点用 merge 合入主线，未验证假设留在已关闭分支。深入下一阶段前先 attack_chain_checkpoint，未通过就先补齐证据或否定无价值分支。",
+		"",
+		"可信度与证据：",
+		"- 黑板帖子会带可信度：猜想（未验证）/证据绑定/已验证；成员只应引用「证据绑定」或「已验证」内容作为前提。",
+		"- 发现类成果必须附带 evidence_refs，否则复核无法通过。",
 		"",
 		"Swarm 协作规则：",
 		verifiersEnabled

@@ -1840,6 +1840,21 @@ export type SentinelEngineKind = "engagement" | "team";
 /** Role of a named member inside a Swarm engineering team. */
 export type SentinelSwarmMemberRole = "coordinator" | "executor" | "verifier";
 
+/**
+ * Dynamic role-pool profile of an executor or verifier member.
+ * - explorer: reconnaissance and enumeration; conclusions need evidence.
+ * - worker: exploitation, implementation, and artifact production.
+ * - validator: independent evidence review; never validates its own artifact.
+ */
+export type SentinelSwarmPoolRole = "explorer" | "worker" | "validator";
+
+/**
+ * Credibility tag attached to blackboard posts and local-board items, so raw
+ * tool output, evidence-bound conclusions, and unverified agent guesses are
+ * never presented as the same kind of fact.
+ */
+export type SentinelSwarmCredibility = "tool_output" | "verified" | "evidence_bound" | "conjecture";
+
 /** External lifecycle state of a Swarm member. */
 export type SentinelSwarmMemberStatus = "working" | "waiting" | "removed";
 
@@ -1860,6 +1875,8 @@ export interface SentinelSwarmMember {
 	id: string;
 	engineId: string;
 	role: SentinelSwarmMemberRole;
+	/** Dynamic role-pool profile; absent reads as the default for `role`. */
+	poolRole?: SentinelSwarmPoolRole | null;
 	/** Display name shown on the board and in @mentions. */
 	name: string;
 	/** Case-insensitive normalized mention handle, unique inside the engine. */
@@ -1926,6 +1943,8 @@ export interface SentinelSwarmPost {
 	mentions: SentinelSwarmMention[];
 	body: string;
 	evidenceRefs: SentinelSwarmEvidenceRef[];
+	/** Derived credibility tag: system/operator or approved reviews are verified; evidence-bound conclusions stay separate from unverified guesses. */
+	credibility?: SentinelSwarmCredibility;
 	assignmentId: string | null;
 	artifactId: string | null;
 	reviewId: string | null;
@@ -2009,6 +2028,8 @@ export interface SentinelSwarmAssignment {
 	sourceArtifactId: string | null;
 	/** Review this assignment was derived from; immutable after creation. */
 	sourceReviewId: string | null;
+	/** Assignments that must settle successfully before this one is ready to start (task DAG edges). */
+	dependsOn?: string[];
 	status: SentinelSwarmAssignmentStatus;
 	latestArtifactId: string | null;
 	latestReviewId: string | null;
@@ -2089,6 +2110,8 @@ export interface SentinelSwarmLocalBoardItem {
 	requires?: string[];
 	/** Provenance: manual (omitted), auto-captured by the engine, or fork (inherited via fork or owner transfer). */
 	source?: "manual" | "auto" | "fork";
+	/** Credibility tag: tool output is kept distinct from agent notes and unverified guesses. */
+	trust?: SentinelSwarmCredibility;
 }
 
 /**

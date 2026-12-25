@@ -11,6 +11,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
+import {
+	type AttackChainGraph,
+	deserializeAttackChain,
+	emptyAttackChainGraph,
+	serializeAttackChain,
+} from "./attack-chain.ts";
 import { type CodeReproductionResult, parseCodeReproductionResult } from "./code-reproduction.ts";
 import type { EngineSubmission } from "./engine-submission.ts";
 import type {
@@ -34,6 +40,7 @@ import type {
 	SentinelSwarmAssignment,
 	SentinelSwarmAssignmentStatus,
 	SentinelSwarmAuthorRole,
+	SentinelSwarmCredibility,
 	SentinelSwarmDelivery,
 	SentinelSwarmDeliveryStatus,
 	SentinelSwarmEvidenceRef,
@@ -47,6 +54,7 @@ import type {
 	SentinelSwarmMention,
 	SentinelSwarmObject,
 	SentinelSwarmObjectSource,
+	SentinelSwarmPoolRole,
 	SentinelSwarmPost,
 	SentinelSwarmPostKind,
 	SentinelSwarmResourceLock,
@@ -87,7 +95,10 @@ import {
 	removeLocalBoardItemOnBoard,
 	upsertLocalBoardItemOnBoard,
 } from "./swarm-local-board.ts";
+import { normalizePoolRole } from "./swarm-role-pool.ts";
 import { parseSwarmSchedule, type SwarmScheduleSettings } from "./swarm-schedule.ts";
+import { validateAssignmentDependencies } from "./swarm-task-dag.ts";
+import { classifyPostCredibility, evidenceBindingError, isSwarmCredibility, tallyReviewVotes } from "./swarm-trust.ts";
 
 const MAX_EVENT_BYTES = 64 * 1024;
 
@@ -175,6 +186,7 @@ CREATE TABLE IF NOT EXISTS swarm_members (
   id TEXT PRIMARY KEY,
   engine_id TEXT NOT NULL,
   role TEXT NOT NULL,
+  pool_role TEXT,
   name TEXT NOT NULL,
   handle TEXT NOT NULL,
   group_name TEXT,
@@ -225,6 +237,7 @@ CREATE TABLE IF NOT EXISTS swarm_posts (
   mentions TEXT NOT NULL DEFAULT '[]',
   body TEXT NOT NULL,
   evidence_refs TEXT NOT NULL DEFAULT '[]',
+  credibility TEXT,
   assignment_id TEXT,
   artifact_id TEXT,
   review_id TEXT,
@@ -264,6 +277,7 @@ CREATE TABLE IF NOT EXISTS swarm_assignments (
   requires_review INTEGER NOT NULL DEFAULT 1,
   source_artifact_id TEXT,
   source_review_id TEXT,
+  depends_on TEXT NOT NULL DEFAULT '[]',
   status TEXT NOT NULL,
   latest_artifact_id TEXT,
   latest_review_id TEXT,
@@ -328,6 +342,12 @@ CREATE TABLE IF NOT EXISTS swarm_local_boards (
   PRIMARY KEY(engine_id, member_id, assignment_id)
 );
 CREATE INDEX IF NOT EXISTS idx_swarm_local_boards_member ON swarm_local_boards(engine_id, member_id, updated_at ASC);
+CREATE TABLE IF NOT EXISTS swarm_attack_chains (
+  engine_id TEXT PRIMARY KEY,
+  graph TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 interface EngineRow {
@@ -388,6 +408,7 @@ interface MemberRow {
 	id: string;
 	engine_id: string;
 	role: string;
+	pool_role?: string | null;
 	name: string;
 	handle: string;
 	group_name: string | null;
@@ -421,6 +442,7 @@ interface PostRow {
 	mentions: string;
 	body: string;
 	evidence_refs: string;
+	credibility?: string | null;
 	assignment_id: string | null;
 	artifact_id: string | null;
 	review_id: string | null;
@@ -471,6 +493,7 @@ interface AssignmentRow {
 	requires_review: number;
 	source_artifact_id: string | null;
 	source_review_id: string | null;
+	depends_on?: string | null;
 	status: string;
 	latest_artifact_id: string | null;
 	latest_review_id: string | null;
@@ -600,8 +623,15 @@ export class EngineStore {
 			["error_streak", "error_streak INTEGER NOT NULL DEFAULT 0"],
 			["resume_kind", "resume_kind TEXT"],
 			["subagent_usage", "subagent_usage TEXT"],
+			["pool_role", "pool_role TEXT"],
 		] as const) {
 			if (!memberColumns.includes(name)) this.db.exec(`ALTER TABLE swarm_members ADD COLUMN ${ddl}`);
+		}
+		const postColumns = (this.db.prepare("PRAGMA table_info(swarm_posts)").all() as Array<{ name: string }>).map(
+			(column) => column.name,
+		);
+		if (!postColumns.includes("credibility")) {
+			this.db.exec("ALTER TABLE swarm_posts ADD COLUMN credibility TEXT");
 		}
 
 		const taskColumns = (this.db.prepare("PRAGMA table_info(engine_tasks)").all() as Array<{ name: string }>).map(
@@ -625,6 +655,7 @@ export class EngineStore {
 			["kind", "kind TEXT NOT NULL DEFAULT 'general'"],
 			["source_artifact_id", "source_artifact_id TEXT"],
 			["source_review_id", "source_review_id TEXT"],
+			["depends_on", "depends_on TEXT NOT NULL DEFAULT '[]'"],
 		] as const) {
 			if (!assignmentColumns.includes(name)) this.db.exec(`ALTER TABLE swarm_assignments ADD COLUMN ${ddl}`);
 		}
@@ -1067,22 +1098,25 @@ export class EngineStore {
 		presetId?: string | null;
 		presetName?: string | null;
 		workspace?: string | null;
+		poolRole?: SentinelSwarmPoolRole | null;
 	}): SentinelSwarmMember {
 		const now = Date.now();
 		const id = `member-${randomUUID()}`;
 		const normalizedGroup = input.groupName ? normalizeSwarmHandle(input.groupName) || null : null;
+		const poolRole = normalizePoolRole(input.poolRole);
 		this.db
 			.prepare(
 				`INSERT INTO swarm_members (
-					id, engine_id, role, name, handle, group_name, preset_id, preset_name,
+					id, engine_id, role, pool_role, name, handle, group_name, preset_id, preset_name,
 					workspace, session_id, status, state_reason,
 					state_detail, last_post_seq, usage, vulns, created_at, updated_at, removed_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'waiting', 'idle', NULL, NULL, NULL, 0, ?, ?, NULL)`,
+				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'waiting', 'idle', NULL, NULL, NULL, 0, ?, ?, NULL)`,
 			)
 			.run(
 				id,
 				input.engineId,
 				input.role,
+				poolRole,
 				input.name,
 				input.handle,
 				normalizedGroup,
@@ -1126,7 +1160,15 @@ export class EngineStore {
 		patch: Partial<
 			Pick<
 				SentinelSwarmMember,
-				"groupName" | "sessionId" | "status" | "stateReason" | "stateDetail" | "lastPostSeq" | "usage" | "removedAt"
+				| "groupName"
+				| "sessionId"
+				| "status"
+				| "stateReason"
+				| "stateDetail"
+				| "lastPostSeq"
+				| "usage"
+				| "removedAt"
+				| "poolRole"
 			>
 		>,
 	): SentinelSwarmMember | undefined {
@@ -1136,12 +1178,13 @@ export class EngineStore {
 		this.db
 			.prepare(
 				`UPDATE swarm_members SET
-					group_name = ?, session_id = ?, status = ?, state_reason = ?, state_detail = ?,
+					group_name = ?, pool_role = ?, session_id = ?, status = ?, state_reason = ?, state_detail = ?,
 					last_post_seq = ?, usage = ?, updated_at = ?, removed_at = ?
 				 WHERE id = ?`,
 			)
 			.run(
 				next.groupName,
+				normalizePoolRole(next.poolRole),
 				next.sessionId,
 				next.status,
 				next.stateReason,
@@ -1283,6 +1326,11 @@ export class EngineStore {
 				}
 			}
 			const evidenceRefs = normalizeEvidenceRefs(input.evidenceRefs);
+			const credibility = classifyPostCredibility({
+				kind: input.kind,
+				authorRole: input.authorRole,
+				evidenceRefs,
+			});
 			const seqRow = this.db
 				.prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM swarm_posts WHERE engine_id = ?")
 				.get(input.engineId) as { max_seq: number };
@@ -1292,8 +1340,8 @@ export class EngineStore {
 				.prepare(
 					`INSERT INTO swarm_posts (
 						id, engine_id, seq, author_member_id, author_name, author_role, kind,
-						mentions, body, evidence_refs, assignment_id, artifact_id, review_id, created_at
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+						mentions, body, evidence_refs, credibility, assignment_id, artifact_id, review_id, created_at
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 				)
 				.run(
 					postId,
@@ -1306,6 +1354,7 @@ export class EngineStore {
 					JSON.stringify(resolved.mentions),
 					input.body,
 					JSON.stringify(evidenceRefs),
+					credibility,
 					input.assignmentId ?? null,
 					input.artifactId ?? null,
 					input.reviewId ?? null,
@@ -1348,6 +1397,7 @@ export class EngineStore {
 				mentions: resolved.mentions,
 				body: input.body,
 				evidenceRefs,
+				credibility,
 				assignmentId: input.assignmentId ?? null,
 				artifactId: input.artifactId ?? null,
 				reviewId: input.reviewId ?? null,
@@ -1417,6 +1467,23 @@ export class EngineStore {
 			}
 			return { deliveries: claimed, posts };
 		});
+	}
+
+	/** Member ids whose delivery of one post has already been handed to a turn. */
+	listNotifiedMemberIds(postId: string): string[] {
+		const rows = this.db
+			.prepare(
+				"SELECT recipient_member_id FROM swarm_deliveries WHERE post_id = ? AND status IN ('delivered', 'acked')",
+			)
+			.all(postId) as Array<{ recipient_member_id: string }>;
+		return rows.map((row) => row.recipient_member_id);
+	}
+
+	/** Mark notifications that must not wake their member (e.g. held by the task DAG) as skipped. */
+	skipDelivery(deliveryId: string): void {
+		this.db
+			.prepare("UPDATE swarm_deliveries SET status = 'skipped' WHERE id = ? AND status = 'pending'")
+			.run(deliveryId);
 	}
 
 	ackDeliveries(deliveryIds: readonly string[]): void {
@@ -1558,6 +1625,7 @@ export class EngineStore {
 		requiresReview?: boolean;
 		sourceArtifactId?: string | null;
 		sourceReviewId?: string | null;
+		dependsOn?: readonly string[];
 	}): SentinelSwarmAssignment {
 		return this.inTransaction(() => {
 			const sourceArtifactId = input.sourceArtifactId?.trim() || null;
@@ -1601,6 +1669,15 @@ export class EngineStore {
 				.get(input.engineId) as { max_seq: number };
 			const seq = Number(seqRow.max_seq) + 1;
 			const id = `assign-${randomUUID()}`;
+			const dependsOn = [...new Set((input.dependsOn ?? []).map((item) => item.trim()).filter(Boolean))];
+			if (dependsOn.length > 0) {
+				const dependencyError = validateAssignmentDependencies({
+					assignments: this.listAssignments(input.engineId),
+					assignmentId: id,
+					dependsOn,
+				});
+				if (dependencyError) throw new Error(dependencyError);
+			}
 			const criteria = [...new Set((input.criteria ?? []).map((item) => item.trim()).filter(Boolean))].slice(0, 30);
 			const requiresReview = input.requiresReview !== false;
 			this.db
@@ -1608,9 +1685,9 @@ export class EngineStore {
 					`INSERT INTO swarm_assignments (
 						id, engine_id, seq, title, objective, target, object_id, kind, owner_member_id, owner_name,
 						verifier_member_id, verifier_name, scope_rules, criteria, requires_review,
-						source_artifact_id, source_review_id, status, latest_artifact_id, latest_review_id,
+						source_artifact_id, source_review_id, depends_on, status, latest_artifact_id, latest_review_id,
 						created_at, updated_at
-					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'assigned', NULL, NULL, ?, ?)`,
+					) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'assigned', NULL, NULL, ?, ?)`,
 				)
 				.run(
 					id,
@@ -1630,6 +1707,7 @@ export class EngineStore {
 					requiresReview ? 1 : 0,
 					sourceArtifactId,
 					sourceReviewId,
+					JSON.stringify(dependsOn),
 					now,
 					now,
 				);
@@ -1651,6 +1729,7 @@ export class EngineStore {
 				requiresReview,
 				sourceArtifactId,
 				sourceReviewId,
+				dependsOn,
 				status: "assigned",
 				latestArtifactId: null,
 				latestReviewId: null,
@@ -1708,6 +1787,7 @@ export class EngineStore {
 				| "scopeRules"
 				| "criteria"
 				| "requiresReview"
+				| "dependsOn"
 				| "status"
 				| "latestArtifactId"
 				| "latestReviewId"
@@ -1717,6 +1797,16 @@ export class EngineStore {
 		const current = this.getAssignment(id);
 		if (!current) return undefined;
 		const next: SentinelSwarmAssignment = { ...current, ...patch, updatedAt: Date.now() };
+		if (patch.dependsOn !== undefined) {
+			const dependsOn = [...new Set(patch.dependsOn.map((item) => item.trim()).filter(Boolean))];
+			const dependencyError = validateAssignmentDependencies({
+				assignments: this.listAssignments(current.engineId),
+				assignmentId: current.id,
+				dependsOn,
+			});
+			if (dependencyError) throw new Error(dependencyError);
+			next.dependsOn = dependsOn;
+		}
 		// A new owner has not started the work the previous one had in hand.
 		if (
 			patch.ownerMemberId !== undefined &&
@@ -1730,7 +1820,7 @@ export class EngineStore {
 				`UPDATE swarm_assignments SET
 					title = ?, objective = ?, target = ?, owner_member_id = ?, owner_name = ?,
 					verifier_member_id = ?, verifier_name = ?, scope_rules = ?, criteria = ?,
-					requires_review = ?, status = ?, latest_artifact_id = ?, latest_review_id = ?,
+					requires_review = ?, depends_on = ?, status = ?, latest_artifact_id = ?, latest_review_id = ?,
 					updated_at = ?
 				 WHERE id = ?`,
 			)
@@ -1745,6 +1835,7 @@ export class EngineStore {
 				next.scopeRules,
 				JSON.stringify(next.criteria),
 				next.requiresReview ? 1 : 0,
+				JSON.stringify(next.dependsOn ?? []),
 				next.status,
 				next.latestArtifactId,
 				next.latestReviewId,
@@ -1905,6 +1996,10 @@ export class EngineStore {
 				.filter(Boolean)
 				.slice(0, 30);
 			const checkedEvidence = normalizeEvidenceRefs(input.checkedEvidence);
+			if (input.verdict === "approved") {
+				const binding = evidenceBindingError({ kind: artifact.kind, evidenceRefs: artifact.evidenceRefs });
+				if (binding) throw new Error(binding);
+			}
 
 			this.db
 				.prepare(
@@ -1928,13 +2023,22 @@ export class EngineStore {
 					now,
 				);
 
-			this.db.prepare("UPDATE swarm_artifacts SET status = ? WHERE id = ?").run(input.verdict, artifact.id);
+			// Aggregate the latest vote of every distinct verifier for this exact
+			// version. With one verifier this is the historic single-review verdict;
+			// with several, any rework or insufficient-evidence vote vetoes approval.
+			const tally = tallyReviewVotes(
+				this.listReviews(input.engineId).filter(
+					(review) => review.artifactId === artifact.id && review.artifactVersion === artifact.version,
+				),
+			);
+			const effectiveVerdict = tally.consensus ?? input.verdict;
+			this.db.prepare("UPDATE swarm_artifacts SET status = ? WHERE id = ?").run(effectiveVerdict, artifact.id);
 			this.db
 				.prepare(
 					"UPDATE swarm_assignments SET status = ?, latest_review_id = ?, verifier_member_id = COALESCE(verifier_member_id, ?), verifier_name = COALESCE(verifier_name, ?), updated_at = ? WHERE id = ?",
 				)
-				.run(input.verdict, reviewId, input.verifierMemberId, input.verifierName, now, assignment.id);
-			if (input.verdict === "approved") {
+				.run(effectiveVerdict, reviewId, input.verifierMemberId, input.verifierName, now, assignment.id);
+			if (effectiveVerdict === "approved") {
 				this.releaseAssignmentLocks(assignment.id);
 			}
 
@@ -1968,7 +2072,7 @@ export class EngineStore {
 
 	listReviews(engineId: string): SentinelSwarmReview[] {
 		const rows = this.db
-			.prepare("SELECT * FROM swarm_reviews WHERE engine_id = ? ORDER BY created_at ASC")
+			.prepare("SELECT * FROM swarm_reviews WHERE engine_id = ? ORDER BY created_at ASC, rowid ASC")
 			.all(engineId) as unknown as ReviewRow[];
 		return rows.map(reviewFromRow);
 	}
@@ -2104,6 +2208,50 @@ export class EngineStore {
 				board.memberId,
 				board.assignmentId,
 			);
+	}
+
+	// --- Structured attack-chain DAG ------------------------------------------
+
+	/** The engine's attack-chain graph, or an empty revision-1 graph when absent/corrupt. */
+	getAttackChain(engineId: string): AttackChainGraph {
+		const row = this.db.prepare("SELECT graph FROM swarm_attack_chains WHERE engine_id = ?").get(engineId) as
+			| { graph: string }
+			| undefined;
+		if (!row) return emptyAttackChainGraph(engineId);
+		return deserializeAttackChain(row.graph, engineId) ?? emptyAttackChainGraph(engineId);
+	}
+
+	/** Current stored graph revision (0 when no graph row exists yet). */
+	getAttackChainRevision(engineId: string): number {
+		const row = this.db.prepare("SELECT revision FROM swarm_attack_chains WHERE engine_id = ?").get(engineId) as
+			| { revision: number }
+			| undefined;
+		return row ? Number(row.revision) : 0;
+	}
+
+	/**
+	 * Persist a graph produced by a pure mutation. The write is compare-and-swap
+	 * on revision so a concurrent mutation cannot silently overwrite a newer
+	 * graph; callers re-read and retry once when it reports a conflict.
+	 */
+	saveAttackChain(engineId: string, graph: AttackChainGraph, expectedRevision: number): boolean {
+		return this.inTransaction(() => {
+			const next: AttackChainGraph = { ...graph, engineId, revision: expectedRevision + 1, updatedAt: Date.now() };
+			const result = this.db
+				.prepare(
+					`INSERT INTO swarm_attack_chains (engine_id, graph, revision, updated_at)
+					 VALUES (?, ?, ?, ?)
+					 ON CONFLICT(engine_id) DO UPDATE SET graph = excluded.graph, revision = excluded.revision, updated_at = excluded.updated_at
+					 WHERE swarm_attack_chains.revision = ?`,
+				)
+				.run(engineId, serializeAttackChain(next), next.revision, next.updatedAt, expectedRevision);
+			if (Number(result.changes ?? 0) > 0) {
+				graph.revision = next.revision;
+				graph.updatedAt = next.updatedAt;
+				return true;
+			}
+			return false;
+		});
 	}
 
 	getLocalBoard(engineId: string, memberId: string, assignmentId: string): SentinelSwarmLocalBoard | undefined {
@@ -2250,6 +2398,7 @@ export class EngineStore {
 		status?: LocalBoardIntentStatus;
 		requires?: string[];
 		source?: LocalBoardItemSource;
+		trust?: SentinelSwarmCredibility;
 	}): SentinelSwarmLocalBoard {
 		return this.inTransaction(() => {
 			const initial = this.ensureLocalBoard(input).board;
@@ -2262,6 +2411,7 @@ export class EngineStore {
 					...(input.status !== undefined ? { status: input.status } : {}),
 					...(input.requires !== undefined ? { requires: input.requires } : {}),
 					...(input.source !== undefined ? { source: input.source } : {}),
+					...(input.trust !== undefined ? { trust: input.trust } : {}),
 				},
 				Date.now(),
 			);
@@ -2285,6 +2435,7 @@ export class EngineStore {
 			status?: LocalBoardIntentStatus;
 			requires?: string[];
 			source?: LocalBoardItemSource;
+			trust?: SentinelSwarmCredibility;
 		}>;
 	}): SentinelSwarmLocalBoard {
 		return this.inTransaction(() => {
@@ -2357,6 +2508,7 @@ export class EngineStore {
 		factKey?: string;
 		content: string;
 		source?: LocalBoardItemSource;
+		trust?: SentinelSwarmCredibility;
 	}): SentinelSwarmLocalBoard {
 		return this.inTransaction(() => {
 			const initial = this.ensureLocalBoard(input).board;
@@ -2368,6 +2520,7 @@ export class EngineStore {
 					factKey: input.factKey,
 					content: input.content,
 					...(input.source !== undefined ? { source: input.source } : {}),
+					...(input.trust !== undefined ? { trust: input.trust } : {}),
 				},
 				now,
 			);
@@ -2612,6 +2765,7 @@ function memberFromRow(row: MemberRow): SentinelSwarmMember {
 		id: row.id,
 		engineId: row.engine_id,
 		role: row.role as SentinelSwarmMemberRole,
+		...(normalizePoolRole(row.pool_role) ? { poolRole: normalizePoolRole(row.pool_role) } : {}),
 		name: row.name,
 		handle: row.handle,
 		groupName: row.group_name,
@@ -2643,6 +2797,7 @@ function postFromRow(row: PostRow): SentinelSwarmPost {
 		mentions: parseJson(row.mentions, []) as SentinelSwarmMention[],
 		body: row.body,
 		evidenceRefs: parseJson(row.evidence_refs, []) as SentinelSwarmEvidenceRef[],
+		...(isSwarmCredibility(row.credibility) ? { credibility: row.credibility } : {}),
 		assignmentId: row.assignment_id,
 		artifactId: row.artifact_id,
 		reviewId: row.review_id,
@@ -2698,6 +2853,7 @@ function assignmentFromRow(row: AssignmentRow): SentinelSwarmAssignment {
 		requiresReview: row.requires_review !== 0,
 		sourceArtifactId: row.source_artifact_id,
 		sourceReviewId: row.source_review_id,
+		dependsOn: parseJson(row.depends_on ?? "[]", []) as string[],
 		status: row.status as SentinelSwarmAssignmentStatus,
 		latestArtifactId: row.latest_artifact_id,
 		latestReviewId: row.latest_review_id,

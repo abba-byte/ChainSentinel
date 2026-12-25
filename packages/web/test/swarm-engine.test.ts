@@ -1346,6 +1346,12 @@ describe("building the team", () => {
 		expect(h.asks[0]?.appendPrompt).not.toContain(EXECUTOR_APPEND_PROMPT);
 		expect(h.asks[0]?.appendPrompt).toContain("验证者派生时负责人自动为来源成果作者");
 		expect(h.asks[0]?.memberTools.map((tool) => tool.name).sort()).toEqual([
+			"attack_chain_add",
+			"attack_chain_branch",
+			"attack_chain_checkpoint",
+			"attack_chain_refute",
+			"attack_chain_verify",
+			"attack_chain_view",
 			"swarm_derive_assignment",
 			"swarm_post",
 			"swarm_read_board",
@@ -3742,5 +3748,149 @@ describe("resource lock lifecycle, workspace snapshots, session forks, board fol
 		expect(replacement.isError).toBe(false);
 		expect(h.board(run).members.length).toBe(33);
 		expect(h.board(run).members.filter((m) => m.status !== "removed")).toHaveLength(32);
+	});
+});
+
+describe("task DAG, dynamic pool roles and the attack chain", () => {
+	test("the pool profile a coordinator requests is stored on a new member", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "recon");
+		const added = await call(toolNamed(h.tools(run), "swarm_add_member"), {
+			name: "recon-2",
+			role: "executor",
+			pool_role: "explorer",
+			brief: "负责信息收集",
+		});
+		expect(added.isError).toBe(false);
+		expect(h.board(run).members.find((item) => item.name === "recon-2")?.poolRole).toBe("explorer");
+		// A validator profile only fits a verifier member.
+		await addWaiting(h, run, "auditor", "verifier");
+		const switched = await h.use(run, "auditor", "attack_chain_view", {});
+		expect(switched.isError).toBe(false);
+	});
+
+	test("the role pool switches only idle executors and rejects a verifier as worker", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "recon");
+		await addWaiting(h, run, "auditor", "verifier");
+		const tools = h.tools(run);
+		const toExplorer = await call(toolNamed(tools, "swarm_set_pool_role"), {
+			member: "recon",
+			pool_role: "explorer",
+		});
+		expect(toExplorer.isError).toBe(false);
+		expect(h.board(run).members.find((item) => item.name === "recon")?.poolRole).toBe("explorer");
+		const verifierAsWorker = await call(toolNamed(tools, "swarm_set_pool_role"), {
+			member: "auditor",
+			pool_role: "worker",
+		});
+		expect(verifierAsWorker.isError).toBe(true);
+		expect(verifierAsWorker.text).toContain("验证者成员不能切换");
+	});
+
+	test("a dependent owner is not woken until its prerequisite is approved, then a reminder wakes it", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "recon");
+		await addWaiting(h, run, "web-1");
+		await addWaiting(h, run, "auditor", "verifier");
+		const tools = h.tools(run);
+		const first = await call(toolNamed(tools, "swarm_assign"), {
+			title: "侦察入口",
+			objective: "枚举入口",
+			owner: "recon",
+			requires_review: true,
+		});
+		expect(first.isError).toBe(false);
+		const prerequisite = h.board(run).assignments[0];
+		if (!prerequisite) throw new Error("Missing prerequisite");
+		await h.settle(run, "recon");
+
+		const second = await call(toolNamed(tools, "swarm_assign"), {
+			title: "利用入口",
+			objective: "利用侦察结果",
+			owner: "web-1",
+			requires_review: false,
+			depends_on: [prerequisite.id],
+		});
+		expect(second.isError).toBe(false);
+		const dependent = h.board(run).assignments.find((item) => item.title === "利用入口");
+		if (!dependent) throw new Error("Missing dependent");
+		// The dependent owner was not woken by its own assignment post.
+		expect(h.session(run, "web-1").prompts.some((text) => text.includes("利用入口"))).toBe(false);
+		// Approving the prerequisite wakes the dependent owner with a reminder.
+		const submitted = await h.use(run, "recon", "swarm_submit_artifact", {
+			assignment_id: prerequisite.id,
+			summary: "入口已确认",
+			conclusion: "存在登录入口",
+			evidence_refs: [{ kind: "file", ref: "/work/evidence/login.txt", label: "响应" }],
+			kind: "finding",
+		});
+		expect(submitted.isError).toBe(false);
+		await h.settle(run, "recon");
+		const artifact = h.board(run).artifacts[0];
+		if (!artifact) throw new Error("Missing artifact");
+		const reviewed = await h.use(run, "auditor", "swarm_submit_review", {
+			artifact_id: artifact.id,
+			verdict: "approved",
+			summary: "证据成立",
+			issues: [],
+			checked_evidence: [{ kind: "file", ref: "/work/evidence/login.txt", label: "响应" }],
+		});
+		expect(reviewed.isError).toBe(false);
+		await drain();
+		const webPrompts = h.session(run, "web-1").prompts;
+		expect(webPrompts.some((text) => text.includes("依赖已满足") && text.includes("利用入口"))).toBe(true);
+	});
+
+	test("a dependent cannot be created on a cycle", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "recon");
+		const tools = h.tools(run);
+		const created = await call(toolNamed(tools, "swarm_assign"), {
+			title: "a",
+			objective: "o",
+			owner: "recon",
+			requires_review: false,
+		});
+		expect(created.isError).toBe(false);
+		const a = h.board(run).assignments[0];
+		if (!a) throw new Error("Missing assignment");
+		await expect(
+			call(toolNamed(tools, "swarm_update_assignment"), { assignment_id: a.id, depends_on: [a.id] }),
+		).rejects.toThrow("分工不能依赖自身");
+	});
+
+	test("a verifier confirms an attack-chain node only with evidence and a tool call", async () => {
+		const h = await setup();
+		const run = h.first;
+		await addWaiting(h, run, "auditor", "verifier");
+		const added = await h.use(run, "auditor", "attack_chain_add", {
+			stage: "recon",
+			title: "暴露面",
+			hypothesis: "存在 443",
+		});
+		expect(added.isError).toBe(false);
+		const node = /节点 (node-\d+)/.exec(added.text)?.[1];
+		if (!node) throw new Error("Missing node id");
+		const blocked = await h.use(run, "auditor", "attack_chain_checkpoint", { stage: "recon" });
+		expect(blocked.isError).toBe(false);
+		expect(blocked.text).toContain("未通过");
+		const refused = await h.use(run, "auditor", "attack_chain_verify", { node_id: node, tool_call_id: "call-1" });
+		expect(refused.isError).toBe(true);
+		const verified = await h.use(run, "auditor", "attack_chain_verify", {
+			node_id: node,
+			evidence_refs: [{ kind: "file", ref: "/work/evidence/scan.txt", label: "扫描输出" }],
+			tool_call_id: "call-1",
+		});
+		expect(verified.isError).toBe(false);
+		const passed = await h.use(run, "auditor", "attack_chain_checkpoint", { stage: "recon" });
+		expect(passed.text).toContain("检查点通过");
+		const view = await h.use(run, "auditor", "attack_chain_view", {});
+		expect(view.text).toContain("已确认 1");
+		expect(view.text).toContain("call-1");
 	});
 });

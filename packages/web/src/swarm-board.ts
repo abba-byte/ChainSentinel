@@ -19,7 +19,7 @@ import type {
 	SentinelSwarmPost,
 	SentinelSwarmReview,
 } from "./protocol.ts";
-
+import { poolRoleLabel, resolveMemberPoolRole } from "./swarm-role-pool.ts";
 import {
 	compareSwarmOrder,
 	isStaleSince,
@@ -27,6 +27,8 @@ import {
 	staleMinutes,
 	swarmScheduleDefaults,
 } from "./swarm-schedule.ts";
+import { assignmentDependencies, evaluateTaskReadiness, isAssignmentOpen } from "./swarm-task-dag.ts";
+import { formatVoteTally, postCredibilityNote, tallyReviewVotes } from "./swarm-trust.ts";
 
 /** Tools whose unclosed execution across a process restart must be verified before retrying. */
 const EXTERNAL_WRITE_TOOLS = new Set([
@@ -286,7 +288,9 @@ export function formatPostLine(post: SentinelSwarmPost): string {
 		post.evidenceRefs.length > 0
 			? `\n  证据引用：${post.evidenceRefs.map((ref) => `[${ref.kind}] ${ref.label ? `${ref.label}: ` : ""}${ref.ref}`).join("；")}`
 			: "";
-	return `#${post.seq} [${AUTHOR_ROLE_LABELS[post.authorRole]} @${post.authorName}${mentions}] (${post.kind})\n${post.body}${refs}`;
+	const credibility = postCredibilityNote(post.credibility);
+	const credibilityLine = credibility ? `\n  ${credibility}` : "";
+	return `#${post.seq} [${AUTHOR_ROLE_LABELS[post.authorRole]} @${post.authorName}${mentions}] (${post.kind})\n${post.body}${refs}${credibilityLine}`;
 }
 
 export function formatSwarmRoster(members: readonly SentinelSwarmMember[]): string {
@@ -300,7 +304,11 @@ export function formatSwarmRoster(members: readonly SentinelSwarmMember[]): stri
 					? `（${member.stateReason}${member.stateDetail ? `：${member.stateDetail}` : ""}）`
 					: "";
 			const statusLabel = member.status === "working" ? "工作中" : member.status === "waiting" ? "等待" : "已移除";
-			return `- @${member.name} [${AUTHOR_ROLE_LABELS[member.role]}] ${statusLabel}${reason}${group}${preset}，漏洞：${member.vulns}`;
+			const poolRole = member.poolRole ? resolveMemberPoolRole(member) : null;
+			const roleLabel = poolRole
+				? `${AUTHOR_ROLE_LABELS[member.role]}/${poolRoleLabel(poolRole)}`
+				: AUTHOR_ROLE_LABELS[member.role];
+			return `- @${member.name} [${roleLabel}] ${statusLabel}${reason}${group}${preset}，漏洞：${member.vulns}`;
 		})
 		.join("\n");
 }
@@ -389,6 +397,7 @@ export function formatSwarmAssignments(
 					),
 				];
 
+	const readyIds = new Set(evaluateTaskReadiness(assignments).ready);
 	const lines = sliced.map((assignment) => {
 		const staleMark =
 			compensation &&
@@ -411,7 +420,14 @@ export function formatSwarmAssignments(
 			? `，最新成果：${artifact.id} v${artifact.version}（${artifactKindLabel(artifact.kind)}，${artifact.status}）`
 			: "";
 		const reviewNote = review ? `，最新复核：${VERDICT_LABELS[review.verdict]}（@${review.verifierName}）` : "";
-		return `- ${staleMark}[${ASSIGNMENT_STATUS_LABELS[assignment.status]}] ${assignment.id}「${assignment.title}」负责人：@${assignment.ownerName}${verifier}，目标：${assignment.target ?? "全局"}${objectNote}${kindNote}${sourceNote}${assignment.requiresReview ? "，需独立复核" : "，免复核"}${artifactNote}${reviewNote}`;
+		const deps = assignmentDependencies(assignment);
+		const dependencyNote =
+			deps.length > 0
+				? isAssignmentOpen(assignment) && !readyIds.has(assignment.id)
+					? `，等待前置：${deps.join("、")}`
+					: `，前置：${deps.join("、")}`
+				: "";
+		return `- ${staleMark}[${ASSIGNMENT_STATUS_LABELS[assignment.status]}] ${assignment.id}「${assignment.title}」负责人：@${assignment.ownerName}${verifier}，目标：${assignment.target ?? "全局"}${objectNote}${kindNote}${sourceNote}${dependencyNote}${assignment.requiresReview ? "，需独立复核" : "，免复核"}${artifactNote}${reviewNote}`;
 	});
 	if (visible.length === 0 && foldSettled) {
 		lines.push("（当前无未结案分工）");
@@ -480,8 +496,18 @@ export function formatSwarmConclusionDigest(
 			const reviewNote = review
 				? `；复核 ${VERDICT_LABELS[review.verdict]}（@${review.verifierName}）${issues}`
 				: "";
+			const artifactVotes = artifact
+				? formatVoteTally(
+						tallyReviewVotes(
+							reviews.filter(
+								(item) => item.artifactId === artifact.id && item.artifactVersion === artifact.version,
+							),
+						),
+					)
+				: "";
+			const votesNote = artifactVotes && artifactVotes !== "无复核票" ? `；${artifactVotes}` : "";
 			pending.push(
-				`- ${assignment.id}「${assignment.title}」[${ASSIGNMENT_STATUS_LABELS[assignment.status]}]（成果 ${artifactNote}）：${conclusion}${reviewNote}`,
+				`- ${assignment.id}「${assignment.title}」[${ASSIGNMENT_STATUS_LABELS[assignment.status]}]（成果 ${artifactNote}）：${conclusion}${reviewNote}${votesNote}`,
 			);
 		} else {
 			active.push(
@@ -524,6 +550,8 @@ export function buildWakePrompt(input: {
 	posts: readonly SentinelSwarmPost[];
 	assignments: readonly SentinelSwarmAssignment[];
 	unconfirmedWrites?: ReadonlyArray<{ toolCallId: string; toolName: string; at: number }>;
+	/** Bounded attack-chain snapshot appended for long-context recovery. */
+	attackChainSnapshot?: string;
 }): string {
 	const lines: string[] = [];
 	if (input.unconfirmedWrites && input.unconfirmedWrites.length > 0) {
@@ -556,6 +584,8 @@ export function buildWakePrompt(input: {
 		"处理规则：",
 		"- 如需查看更早的黑板消息、成果或复核详情，调用 swarm_read_board。",
 		"- 仅在有实质行动、关键发现、成果提交或明确答复时调用 swarm_post 发言；对纯广播/知会消息无需回复「收到」，直接结束本轮进入等待状态即可（等待不消耗 token）。",
+		"- 黑板消息可能带可信度标签：「猜想（未验证）」不是事实，禁止直接作为你的前提；先用自己的工具验证，或引用「证据绑定」「已验证」的内容。",
 	);
+	if (input.attackChainSnapshot) lines.push("", input.attackChainSnapshot);
 	return lines.join("\n");
 }
