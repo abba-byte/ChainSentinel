@@ -44,3 +44,25 @@
 3. 投票法定人数固定为 1（通过票数 ≥1 且无否决票），多验证者语义为“一票否决”；如需 N-of-M 法定人数，扩展 `tallyReviewVotes` 的 `quorum` 即可。
 4. 护栏规则为白名单式确定性模式，覆盖常见破坏性 shell/MCP 形态；不在列表中的高危形态仍依赖规则/裁判层。
 5. 角色池再平衡只在 explorer↔worker 之间移动空闲成员，不会自动增减成员。
+
+## 追加（第二轮）
+
+### 攻击链接入控制台
+
+- 契约：`SentinelSwarmBoardSnapshot.attackChain?`（分支/节点/检查点），成员 `poolRole`、`reviewQuorum`，分工 `dependsOn`、`reviewQuorum`，复核 `vote`，帖子 `credibility`，小黑板条目 `trust`。
+- 生成物：`docs/contract/frontend/*`（schemas、websocket-messages、http-api、postman）重新生成；`engine.md`、`acceptance.md` 手工更新。
+- 界面：工程页新增「攻击链」页签（`SwarmAttackChainView`，阶段矩阵、分支筛选、检查点状态、已确认/猜想分色）；消息页签显示可信度标签；成果抽屉显示投票与法定票数；成员列表显示角色池与法定票数。
+
+### N-of-M 复核（必要性）
+
+必要：法定票数解决的是“谁来确认结论”的问题。单验证者时一票即终，既可能被单个验证者的疏漏放过，也会让“复核通过”和“多人确认”混为一谈；多验证者时没有法定票数只会在“全部通过”与“任一否决”之间二选一。做成可配置后：
+
+- 每个验证者可带默认法定票数（`swarm_set_review_quorum`），每条分工可单独覆盖（`swarm_assign.review_quorum` / `swarm_update_assignment.review_quorum`），行为保持单验证者默认 1 票不变；
+- 复核按 `vote`（approve/rework/insufficient）计票，同一版本按验证者取最新票，任一非通过票否决；
+- 提高法定票数会把已通过的分工重新打开（`submitted`）；降低或新增验证者后系统在黑板变化与协调者每轮结束时确定性结算已达到法定票数的成果，不需要再手工补一票。
+
+适用建议：高危发现（利用链、越权）用 2 票 + 独立验证者；低风险记录保持 1 票。超过 2 票的法定人数收益递减，边际风险主要来自验证者同质化而非票数不足。
+
+### 推送
+
+`a7e7fe0` 已推送到 `origin/main`（快进，无合并提交）。
