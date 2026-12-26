@@ -1379,8 +1379,8 @@ export const EN_MESSAGES: Record<string, string> = {
 	关于: "About",
 	"关掉它，协调者就必须为每个成员指定一个预设；没有合适的时候也不能退回默认 Agent，添加成员会被拒绝。":
 		"Turn it off and the coordinator must give every member a preset; with none fitting it cannot fall back to the default agent, and adding the member is refused.",
-	"关注攻击链下一跳、权限提升和横向，但不放宽安全规则。":
-		"Focus on the next hop in the attack chain, privilege escalation, and lateral movement, without relaxing safety rules.",
+	"关注权限提升、横向移动和可利用路径，但不放宽安全规则。":
+		"Focus on privilege escalation, lateral movement, and exploitable paths, without relaxing safety rules.",
 	关注点与建议风格: "Focus areas and suggestion style",
 	关键字: "Keyword",
 	关键词: "Keyword",

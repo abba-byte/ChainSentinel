@@ -143,12 +143,9 @@ export interface SwarmMemberRunnerHooks {
 const EXECUTOR_LOCAL_BOARD_LINE =
 	"- 每个分工有仅你可见的私有小黑板：用 local_board 按 key 记录 fact/intent/dead_end/hint（可 items 批量；intent 可选 status/requires；事实后续线索写 `=> next1, next2`；收尾前刷新，完成 intent 用 conclude）；工作区 .swarm/local-board.md 是只读镜像。";
 
-const EXECUTOR_CHAIN_LINES = [
-	"结构化攻击链（防幻觉沿链放大）：",
-	"- 每个假设先用 attack_chain_add 记录在对应 kill-chain 阶段；它只是「未验证猜想」，不能当作事实传给别的成员。",
-	"- 用工具拿到证据后调用 attack_chain_verify，附 evidence_refs 和真实 tool_call_id 才能确认为事实；被证伪的假设用 attack_chain_refute 记录，避免其他人重复踩坑。",
-	"- 进入下一阶段前先用 attack_chain_checkpoint 检查本阶段；未通过说明还有假设没验证或前置阶段没结案，不要急着深入。",
-	"- 黑板或攻击链快照里的「猜想（未验证）」一律不是前提：先自己验证，或引用「证据绑定」「已验证」的内容。本地小黑板 fact 请尽量标注 trust（tool_output / evidence_bound / verified），无标注的 agent 记录视为猜想，不会自动解除阻塞。",
+const EXECUTOR_TRUST_LINES = [
+	"可信度与防幻觉（防幻觉沿链放大）：",
+	"- 黑板或快照里的「猜想（未验证）」一律不是前提：先自己验证，或引用「证据绑定」「已验证」的内容。本地小黑板 fact 请尽量标注 trust（tool_output / evidence_bound / verified），无标注的 agent 记录视为猜想，不会自动解除阻塞。",
 	"- 高危动作（改账号密码、停业务服务、清数据、改系统配置）由运行时独立拦截并转人工，不要在无人值守时尝试绕过。",
 ];
 
@@ -170,7 +167,7 @@ const EXECUTOR_INSTRUCTIONS = [
 export const EXECUTOR_APPEND_PROMPT = [
 	"你是全链哨兵 Swarm 工程团队的具名执行者（Executor）。所有成员共享同一块公开黑板，通过 @名称 / @分组 / @all 协作。",
 	...EXECUTOR_INSTRUCTIONS,
-	...EXECUTOR_CHAIN_LINES,
+	...EXECUTOR_TRUST_LINES,
 	EXECUTOR_LOCAL_BOARD_LINE,
 	EXECUTOR_CLOSING_LINE,
 ].join("\n");
@@ -178,7 +175,7 @@ export const EXECUTOR_APPEND_PROMPT = [
 const EXECUTOR_APPEND_PROMPT_NO_LOCAL_BOARD = [
 	"你是全链哨兵 Swarm 工程团队的具名执行者（Executor）。所有成员共享同一块公开黑板，通过 @名称 / @分组 / @all 协作。",
 	...EXECUTOR_INSTRUCTIONS,
-	...EXECUTOR_CHAIN_LINES,
+	...EXECUTOR_TRUST_LINES,
 	EXECUTOR_CLOSING_LINE,
 ].join("\n");
 
@@ -191,7 +188,7 @@ export const VERIFIER_APPEND_PROMPT = [
 	"- 如果复核结论需要新的独立工作，可调用 swarm_derive_assignment 从某份成果或复核派生子分工：必须且只能提供 source_artifact_id 或 source_review_id 之一，并写清 title 和 objective。验证者派生时负责人自动为来源成果作者（必须是活跃执行者），默认复核者沿用来源分工的验证者；派生者不得自审。新分工继承来源分工的对象、目标、范围、事项类型和复核要求，不继承验收标准；你不能新建对象或扩大范围，需要跨对象处理时 @coordinator。",
 	"- 允许并鼓励如实确认「未发现问题」「条件不足」「无法复现」等负向结论，绝不为凑成果强行通过缺乏证据的漏洞。复核结论与问题会进入黑板【结论摘要】，请写清已验证或排除的范围。",
 	"- 你不能添加/移除成员，也不能派生子代理；核查完毕后结束本轮回复进入等待态。",
-	...EXECUTOR_CHAIN_LINES,
+	...EXECUTOR_TRUST_LINES,
 ].join("\n");
 
 const TEAM_EXECUTOR_INSTRUCTIONS = [
@@ -208,7 +205,7 @@ const TEAM_EXECUTOR_INSTRUCTIONS = [
 export const TEAM_EXECUTOR_APPEND_PROMPT = [
 	"你是蜂群团队的具名执行者（Executor）。所有成员共享同一块公开黑板，通过 @名称 / @分组 / @all 协作。",
 	...TEAM_EXECUTOR_INSTRUCTIONS,
-	...EXECUTOR_CHAIN_LINES,
+	...EXECUTOR_TRUST_LINES,
 	EXECUTOR_LOCAL_BOARD_LINE,
 	EXECUTOR_CLOSING_LINE,
 ].join("\n");
@@ -216,7 +213,7 @@ export const TEAM_EXECUTOR_APPEND_PROMPT = [
 const TEAM_EXECUTOR_APPEND_PROMPT_NO_LOCAL_BOARD = [
 	"你是蜂群团队的具名执行者（Executor）。所有成员共享同一块公开黑板，通过 @名称 / @分组 / @all 协作。",
 	...TEAM_EXECUTOR_INSTRUCTIONS,
-	...EXECUTOR_CHAIN_LINES,
+	...EXECUTOR_TRUST_LINES,
 	EXECUTOR_CLOSING_LINE,
 ].join("\n");
 
@@ -262,7 +259,7 @@ export function executorAppendPrompt(team: boolean, localBoardEnabled: boolean, 
 					? "你是蜂群团队的具名执行者（Executor）。所有成员共享同一块公开黑板，通过 @名称 / @分组 / @all 协作。"
 					: "你是全链哨兵 Swarm 工程团队的具名执行者（Executor）。所有成员共享同一块公开黑板，通过 @名称 / @分组 / @all 协作。",
 				...(team ? TEAM_EXECUTOR_INSTRUCTIONS_NO_VERIFIER : EXECUTOR_INSTRUCTIONS_NO_VERIFIER),
-				...EXECUTOR_CHAIN_LINES,
+				...EXECUTOR_TRUST_LINES,
 				...(localBoardEnabled ? [EXECUTOR_LOCAL_BOARD_LINE] : []),
 				EXECUTOR_CLOSING_LINE,
 			].join("\n");
@@ -280,7 +277,7 @@ export const TEAM_VERIFIER_APPEND_PROMPT = [
 	"- 如果复核结论需要新的独立工作，可调用 swarm_derive_assignment 从某份成果或复核派生子分工：必须且只能提供 source_artifact_id 或 source_review_id 之一，并写清 title 和 objective。验证者派生时负责人自动为来源成果作者（必须是活跃执行者），默认复核者沿用来源分工的验证者；派生者不得自审。新分工继承来源分工的对象、目标、范围、事项类型和复核要求，不继承验收标准；你不能新建对象或扩大范围，需要跨对象处理时 @coordinator。",
 	"- 允许并鼓励如实确认「未发现问题」「条件不足」「无法复现」等负向结论，绝不为凑成果强行通过缺乏证据的结论。复核结论与问题会进入黑板【结论摘要】，请写清已验证或排除的范围。",
 	"- 你不能添加/移除成员，也不能派生子代理；核查完毕后结束本轮回复进入等待态。",
-	...EXECUTOR_CHAIN_LINES,
+	...EXECUTOR_TRUST_LINES,
 ].join("\n");
 
 /** Classify quota/rate-limit errors separately from general model/provider errors. */

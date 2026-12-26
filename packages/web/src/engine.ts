@@ -28,8 +28,6 @@ import {
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { createApiModelReadTools, type ModelingReadPort } from "./apimodel-tool.ts";
-import { buildAttackChainSnapshot } from "./attack-chain.ts";
-import { type AttackChainPort, createAttackChainTools } from "./attack-chain-tools.ts";
 import { parseCodeReproductionResult } from "./code-reproduction.ts";
 import type { CredentialStore } from "./credential-store.ts";
 import { createCredentialTools, SessionCredentialAccess } from "./credential-tool.ts";
@@ -500,7 +498,6 @@ export class EngineManager {
 	boardSnapshot(engineId: string): SentinelSwarmBoardSnapshot {
 		const engine = this.store.getEngine(engineId);
 		const outputs = engine ? this.hooks.engineOutputs?.(engine) : undefined;
-		const attackChain = engine ? this.store.getAttackChain(engineId) : undefined;
 		return {
 			engineId,
 			posts: this.store.listPosts(engineId, { limit: 1000 }),
@@ -508,7 +505,6 @@ export class EngineManager {
 			locks: this.store.listResourceLocks(engineId),
 			vulns: outputs?.vulns ?? [],
 			assets: outputs?.assets ?? [],
-			...(attackChain && attackChain.branches.length > 0 ? { attackChain } : {}),
 		};
 	}
 
@@ -1618,7 +1614,6 @@ export class EngineManager {
 					posts: claimed.posts,
 					assignments: entry.engine.assignments,
 					unconfirmedWrites,
-					attackChainSnapshot: this.attackChainSnapshot(entry, 1600),
 				}),
 			].join("\n\n");
 
@@ -3905,15 +3900,7 @@ export class EngineManager {
 				memberSessionId: input.memberSessionId,
 				...(forkFromSessionId ? { forkFromSessionId } : {}),
 				reopen: input.reopen,
-				memberTools: [
-					...this.createMemberSwarmTools(entry, latestMember),
-					...createAttackChainTools(
-						this.attackChainPort(entry, {
-							name: latestMember.name,
-							role: latestMember.role,
-						}),
-					),
-				],
+				memberTools: [...this.createMemberSwarmTools(entry, latestMember)],
 				runtimeGuard: (toolName, args) => this.runtimeGuardVerdict(entry, latestMember.id, toolName, args),
 				guardMessage: (verdict) => this.guardMessage(verdict, true),
 				...(subagentLocalBoardPrompt ? { subagentLocalBoardPrompt } : {}),
@@ -4312,33 +4299,12 @@ export class EngineManager {
 		});
 	}
 
-	/** Bounded attack-chain summary for long-context recovery; empty when the chain is unused. */
-	private attackChainSnapshot(entry: EngineLive, maxChars: number): string | undefined {
-		try {
-			const graph = this.store.getAttackChain(entry.engine.id);
-			if (graph.branches.length === 0 && graph.nodes.length === 0) return undefined;
-			return buildAttackChainSnapshot(graph, { maxChars });
-		} catch {
-			return undefined;
-		}
-	}
-
-	private attackChainPort(entry: EngineLive, actor: { name: string; role: string }): AttackChainPort {
-		return {
-			read: () => this.store.getAttackChain(entry.engine.id),
-			revision: () => this.store.getAttackChainRevision(entry.engine.id),
-			save: (graph, expectedRevision) => this.store.saveAttackChain(entry.engine.id, graph, expectedRevision),
-			actor: () => actor,
-		};
-	}
-
 	private readBoardForTool(
 		engineId: string,
 		input: { afterSeq?: number; limit?: number },
 		includeGoal = false,
 	): SwarmBoardReadResult {
 		const engine = this.store.getEngine(engineId);
-		const chain = this.store.getAttackChain(engineId);
 		return {
 			members: this.store.listMembers(engineId),
 			objects: this.store.listObjects(engineId),
@@ -4347,9 +4313,6 @@ export class EngineManager {
 			reviews: this.store.listReviews(engineId),
 			locks: this.store.listResourceLocks(engineId),
 			posts: this.store.listPosts(engineId, { afterSeq: input.afterSeq ?? 0, limit: input.limit ?? 30 }),
-			...(chain.branches.length > 0 || chain.nodes.length > 0
-				? { attackChain: buildAttackChainSnapshot(chain, { maxChars: 2000 }) }
-				: {}),
 			...(includeGoal
 				? {
 						goal: engine?.goal ?? null,
@@ -5945,12 +5908,7 @@ export class EngineManager {
 			],
 		});
 		await resourceLoader.reload();
-		const coordinatorTools = [
-			...createSwarmCoordinatorTools(this.coordinatorPort(entry)),
-			...createAttackChainTools(
-				this.attackChainPort(entry, { name: coord?.name ?? "coordinator", role: "coordinator" }),
-			),
-		];
+		const coordinatorTools = [...createSwarmCoordinatorTools(this.coordinatorPort(entry))];
 		const created = await createAgentSession({
 			cwd: project.cwd,
 			agentDir: this.agentDir,
@@ -6026,7 +5984,6 @@ export class EngineManager {
 			member: coord,
 			posts: claimed.posts,
 			assignments: this.store.listAssignments(entry.engine.id),
-			attackChainSnapshot: this.attackChainSnapshot(entry, 2400),
 		});
 		let promptText = text;
 		let wakeSignature: string | undefined;
@@ -7111,10 +7068,6 @@ function buildTeamCoordinatorBrief(
 		"- 执行者默认是 worker（利用与成果产出）；侦察、枚举、画像类成员用 swarm_add_member 的 pool_role='explorer'，或在空闲时用 swarm_set_pool_role 切换（只能切换空闲等待成员，执行中或错误等待的成员会拒绝）。",
 		"- validator 只能由验证者成员承担；系统会在每轮协调后按就绪分工的供给/需求自动调整空闲执行者，你仍可在黑板读取中看到【角色池】的供给/需求与缺口。",
 		"",
-		"攻击链（结构化推理）：",
-		"- 工程内每个成员都能用 attack_chain_add 在 kill-chain 阶段记录假设；假设默认是「未验证猜想」。只有 attack_chain_verify 附带 evidence_refs 与真实工具调用 ID 才能确认为事实，其他成员不能把未验证猜想当作前提。",
-		"- 多方向探索用 attack_chain_branch create 开分支；确认的节点用 merge 合入主线，未验证假设留在已关闭分支。深入下一阶段前先 attack_chain_checkpoint，未通过就先补齐证据或否定无价值分支。",
-		"",
 		"可信度与证据：",
 		"- 黑板帖子会带可信度：猜想（未验证）/证据绑定/已验证；成员只应引用「证据绑定」或「已验证」内容作为前提。",
 		"- 发现类成果必须附带 evidence_refs，否则复核无法通过。",
@@ -7241,10 +7194,6 @@ export function buildCoordinatorBrief(
 		"动态角色池（探索者-执行者-验证者）：",
 		"- 执行者默认是 worker（利用与成果产出）；侦察、枚举、画像类成员用 swarm_add_member 的 pool_role='explorer'，或在空闲时用 swarm_set_pool_role 切换（只能切换空闲等待成员，执行中或错误等待的成员会拒绝）。",
 		"- validator 只能由验证者成员承担；系统会在每轮协调后按就绪分工的供给/需求自动调整空闲执行者，你仍可在黑板读取中看到【角色池】的供给/需求与缺口。",
-		"",
-		"攻击链（结构化推理）：",
-		"- 工程内每个成员都能用 attack_chain_add 在 kill-chain 阶段记录假设；假设默认是「未验证猜想」。只有 attack_chain_verify 附带 evidence_refs 与真实工具调用 ID 才能确认为事实，其他成员不能把未验证猜想当作前提。",
-		"- 多方向探索用 attack_chain_branch create 开分支；确认的节点用 merge 合入主线，未验证假设留在已关闭分支。深入下一阶段前先 attack_chain_checkpoint，未通过就先补齐证据或否定无价值分支。",
 		"",
 		"可信度与证据：",
 		"- 黑板帖子会带可信度：猜想（未验证）/证据绑定/已验证；成员只应引用「证据绑定」或「已验证」内容作为前提。",

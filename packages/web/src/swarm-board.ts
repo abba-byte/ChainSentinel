@@ -550,8 +550,6 @@ export function buildWakePrompt(input: {
 	posts: readonly SentinelSwarmPost[];
 	assignments: readonly SentinelSwarmAssignment[];
 	unconfirmedWrites?: ReadonlyArray<{ toolCallId: string; toolName: string; at: number }>;
-	/** Bounded attack-chain snapshot appended for long-context recovery. */
-	attackChainSnapshot?: string;
 }): string {
 	const lines: string[] = [];
 	if (input.unconfirmedWrites && input.unconfirmedWrites.length > 0) {
@@ -586,6 +584,5 @@ export function buildWakePrompt(input: {
 		"- 仅在有实质行动、关键发现、成果提交或明确答复时调用 swarm_post 发言；对纯广播/知会消息无需回复「收到」，直接结束本轮进入等待状态即可（等待不消耗 token）。",
 		"- 黑板消息可能带可信度标签：「猜想（未验证）」不是事实，禁止直接作为你的前提；先用自己的工具验证，或引用「证据绑定」「已验证」的内容。",
 	);
-	if (input.attackChainSnapshot) lines.push("", input.attackChainSnapshot);
 	return lines.join("\n");
 }

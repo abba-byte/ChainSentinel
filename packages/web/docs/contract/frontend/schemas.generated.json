@@ -8810,249 +8810,6 @@
 				}
 			}
 		},
-		"SentinelAttackChainBranch": {
-			"type": "object",
-			"description": "One exploration branch of the attack-chain DAG.",
-			"properties": {
-				"createdAt": {
-					"type": "number"
-				},
-				"createdBy": {
-					"type": "string"
-				},
-				"engineId": {
-					"type": "string"
-				},
-				"id": {
-					"type": "string"
-				},
-				"mergedIntoBranchId": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"name": {
-					"type": "string"
-				},
-				"parentBranchId": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"status": {
-					"enum": [
-						"active",
-						"merged",
-						"abandoned"
-					]
-				},
-				"updatedAt": {
-					"type": "number"
-				}
-			},
-			"required": [
-				"id",
-				"engineId",
-				"name",
-				"status",
-				"parentBranchId",
-				"mergedIntoBranchId",
-				"createdBy",
-				"createdAt",
-				"updatedAt"
-			]
-		},
-		"SentinelAttackChainCheckpoint": {
-			"type": "object",
-			"description": "One evaluated stage checkpoint on a branch.",
-			"properties": {
-				"branchId": {
-					"type": "string"
-				},
-				"createdAt": {
-					"type": "number"
-				},
-				"createdBy": {
-					"type": "string"
-				},
-				"engineId": {
-					"type": "string"
-				},
-				"id": {
-					"type": "string"
-				},
-				"missing": {
-					"type": "array",
-					"items": {
-						"type": "string"
-					}
-				},
-				"passed": {
-					"type": "boolean"
-				},
-				"stage": {
-					"type": "string"
-				},
-				"verifiedNodeIds": {
-					"type": "array",
-					"items": {
-						"type": "string"
-					}
-				}
-			},
-			"required": [
-				"id",
-				"engineId",
-				"branchId",
-				"stage",
-				"passed",
-				"verifiedNodeIds",
-				"missing",
-				"createdBy",
-				"createdAt"
-			]
-		},
-		"SentinelAttackChainGraph": {
-			"type": "object",
-			"description": "The engine's attack-chain DAG as returned to the console.",
-			"properties": {
-				"branches": {
-					"type": "array",
-					"items": {
-						"$ref": "#/$defs/SentinelAttackChainBranch"
-					}
-				},
-				"checkpoints": {
-					"type": "array",
-					"items": {
-						"$ref": "#/$defs/SentinelAttackChainCheckpoint"
-					}
-				},
-				"engineId": {
-					"type": "string"
-				},
-				"nodes": {
-					"type": "array",
-					"items": {
-						"$ref": "#/$defs/SentinelAttackChainNode"
-					}
-				},
-				"revision": {
-					"type": "number"
-				},
-				"updatedAt": {
-					"type": "number"
-				}
-			},
-			"required": [
-				"engineId",
-				"branches",
-				"nodes",
-				"checkpoints",
-				"revision",
-				"updatedAt"
-			]
-		},
-		"SentinelAttackChainNode": {
-			"type": "object",
-			"description": "Structured attack-chain node, grouped by kill-chain stage on a branch.",
-			"properties": {
-				"branchId": {
-					"type": "string"
-				},
-				"createdAt": {
-					"type": "number"
-				},
-				"createdBy": {
-					"type": "string"
-				},
-				"engineId": {
-					"type": "string"
-				},
-				"evidenceRefs": {
-					"type": "array",
-					"items": {
-						"$ref": "#/$defs/SentinelSwarmEvidenceRef"
-					}
-				},
-				"hypothesis": {
-					"type": "string"
-				},
-				"id": {
-					"type": "string"
-				},
-				"originBranchId": {
-					"type": "string"
-				},
-				"parentIds": {
-					"type": "array",
-					"items": {
-						"type": "string"
-					}
-				},
-				"refuteReason": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"stage": {
-					"type": "string"
-				},
-				"status": {
-					"enum": [
-						"verified",
-						"hypothesis",
-						"refuted"
-					]
-				},
-				"title": {
-					"type": "string"
-				},
-				"toolCallId": {
-					"type": [
-						"string",
-						"null"
-					]
-				},
-				"updatedAt": {
-					"type": "number"
-				},
-				"verifiedAt": {
-					"type": [
-						"number",
-						"null"
-					]
-				},
-				"verifiedBy": {
-					"type": [
-						"string",
-						"null"
-					]
-				}
-			},
-			"required": [
-				"id",
-				"engineId",
-				"branchId",
-				"stage",
-				"title",
-				"hypothesis",
-				"status",
-				"evidenceRefs",
-				"toolCallId",
-				"parentIds",
-				"originBranchId",
-				"createdBy",
-				"verifiedBy",
-				"verifiedAt",
-				"refuteReason",
-				"createdAt",
-				"updatedAt"
-			]
-		},
 		"SentinelBuiltinChannel": {
 			"type": "object",
 			"description": "One channel (provider) in the built-in catalog. The add-model form picks a channel first, then a model inside it, so the operator never needs a model id.",
@@ -17552,6 +17309,7 @@
 		},
 		"SentinelSwarmBoardSnapshot": {
 			"type": "object",
+			"description": "Full blackboard state loaded when opening a Swarm engineering run.",
 			"properties": {
 				"assets": {
 					"type": "array",
@@ -17559,10 +17317,6 @@
 					"items": {
 						"$ref": "#/$defs/SentinelSwarmAssetOutput"
 					}
-				},
-				"attackChain": {
-					"$ref": "#/$defs/SentinelAttackChainGraph",
-					"description": "Structured attack-chain DAG; absent until a member records the first hypothesis."
 				},
 				"deliveries": {
 					"type": "array",
@@ -20352,10 +20106,10 @@
 			"enum": [
 				"contains",
 				"sequence",
-				"merge",
 				"dispatch",
 				"dependency",
-				"pivot"
+				"pivot",
+				"merge"
 			]
 		},
 		"WorkEvidence": {
@@ -29686,7 +29440,7 @@
 		}
 	},
 	"typesSource": {
-		"hash": "03bc0035b1025f469fe7f778603f52a1876f09e3d56c7f2ba1559ca82399d1a5",
+		"hash": "1460efaa172764549135c2459a0c9fca1cb8bb0fe7330ad1b558a0d582fc3ac0",
 		"files": [
 			"packages/agent/src/agent-loop.ts",
 			"packages/agent/src/agent.ts",
@@ -30248,8 +30002,6 @@
 			"packages/web/src/asset-store.ts",
 			"packages/web/src/asset-tool.ts",
 			"packages/web/src/assets.ts",
-			"packages/web/src/attack-chain-tools.ts",
-			"packages/web/src/attack-chain.ts",
 			"packages/web/src/auxiliary-model.ts",
 			"packages/web/src/capture-tool.ts",
 			"packages/web/src/captures.ts",

@@ -394,7 +394,7 @@ Swarm 工程与蜂群（`engagement` 与 `team`）的协调者都有一个只属
 
 ### `engine_board`
 
-取一个工程的黑板：最近的黑板消息（最多 1000 条，按序号升序）、每条消息的投递状态与可信度标签、当前的独占资源锁，以及结构化攻击链（尚未记录时 `attackChain` 省略）。打开工程页时拉一次，之后的新消息由 `engine_post` 增量推送。
+取一个工程的黑板：最近的黑板消息（最多 1000 条，按序号升序）、每条消息的投递状态与可信度标签、当前的独占资源锁。打开工程页时拉一次，之后的新消息由 `engine_post` 增量推送。
 
 | 项目 | 内容 |
 | --- | --- |
@@ -912,7 +912,7 @@ Swarm 工程与蜂群（`engagement` 与 `team`）的协调者都有一个只属
 
 ### `engine_board`
 
-一个工程的黑板全文：`posts` 是消息，每条带派生出的 `credibility` 可信度标签（`verified` 系统/操作员或已验证、`evidence_bound` 附带证据引用但尚未独立复核、`conjecture` 无证据的猜想，其他为 `tool_output` 原始工具输出）；`deliveries` 是每条消息对各接收成员的投递状态（`pending` 待处理、`delivered` 已送达正在处理、`acked` 已处理、`skipped` 已作废，被任务 DAG 拦截的通知也是 `skipped`）；`locks` 是当前的独占资源锁及其持有成员；`vulns` 是本工程成员提交到漏洞中枢的漏洞（不含回收站中的记录）；`assets` 是本工程成员上报或测试过的资产，每项的 `memberIds` 是归属成员（首次上报的成员，以及时间线条目来源指向的成员）；`attackChain` 是结构化攻击链 DAG（`branches` 分支与状态、`nodes` 按 kill-chain 阶段的假设节点与是否经工具证据确认、`checkpoints` 阶段检查点），尚未记录时省略。
+一个工程的黑板全文：`posts` 是消息，每条带派生出的 `credibility` 可信度标签（`verified` 系统/操作员或已验证、`evidence_bound` 附带证据引用但尚未独立复核、`conjecture` 无证据的猜想，其他为 `tool_output` 原始工具输出）；`deliveries` 是每条消息对各接收成员的投递状态（`pending` 待处理、`delivered` 已送达正在处理、`acked` 已处理、`skipped` 已作废，被任务 DAG 拦截的通知也是 `skipped`）；`locks` 是当前的独占资源锁及其持有成员；`vulns` 是本工程成员提交到漏洞中枢的漏洞（不含回收站中的记录）；`assets` 是本工程成员上报或测试过的资产，每项的 `memberIds` 是归属成员（首次上报的成员，以及时间线条目来源指向的成员）。
 
 | 项目 | 内容 |
 | --- | --- |
@@ -1047,67 +1047,7 @@ Swarm 工程与蜂群（`engagement` 与 `team`）的协调者都有一个只属
 					"member-2"
 				]
 			}
-		],
-		"attackChain": {
-			"engineId": "id-1",
-			"revision": 3,
-			"updatedAt": 1763973002000,
-			"branches": [
-				{
-					"id": "branch-1",
-					"engineId": "id-1",
-					"name": "主线",
-					"status": "active",
-					"parentBranchId": null,
-					"mergedIntoBranchId": null,
-					"createdBy": "coordinator",
-					"createdAt": 1763973000000,
-					"updatedAt": 1763973002000
-				}
-			],
-			"nodes": [
-				{
-					"id": "node-1",
-					"engineId": "id-1",
-					"branchId": "branch-1",
-					"stage": "recon",
-					"title": "暴露面",
-					"hypothesis": "443 上存在管理后台",
-					"status": "verified",
-					"evidenceRefs": [
-						{
-							"kind": "file",
-							"ref": "/work/evidence/login.txt",
-							"label": "请求样本"
-						}
-					],
-					"toolCallId": "call-1",
-					"parentIds": [],
-					"originBranchId": "branch-1",
-					"createdBy": "web1",
-					"verifiedBy": "web1",
-					"verifiedAt": 1763973002000,
-					"refuteReason": null,
-					"createdAt": 1763973000000,
-					"updatedAt": 1763973002000
-				}
-			],
-			"checkpoints": [
-				{
-					"id": "checkpoint-1",
-					"engineId": "id-1",
-					"branchId": "branch-1",
-					"stage": "recon",
-					"passed": true,
-					"verifiedNodeIds": [
-						"node-1"
-					],
-					"missing": [],
-					"createdBy": "coordinator",
-					"createdAt": 1763973002000
-				}
-			]
-		}
+		]
 	}
 }
 ```

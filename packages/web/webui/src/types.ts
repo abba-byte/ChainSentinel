@@ -3801,62 +3801,6 @@ export interface SentinelSwarmBoardSnapshot {
 	vulns: SentinelVulnSummary[];
 	/** Assets this run's members reported or tested, with their member attribution. */
 	assets: SentinelSwarmAssetOutput[];
-	/** Structured attack-chain DAG; absent until a member records the first hypothesis. */
-	attackChain?: SentinelAttackChainGraph;
-}
-
-/** Structured attack-chain node grouped by kill-chain stage on a branch. */
-export interface SentinelAttackChainNode {
-	id: string;
-	engineId: string;
-	branchId: string;
-	stage: string;
-	title: string;
-	hypothesis: string;
-	status: "hypothesis" | "verified" | "refuted";
-	evidenceRefs: SentinelSwarmEvidenceRef[];
-	toolCallId: string | null;
-	parentIds: string[];
-	originBranchId: string;
-	createdBy: string;
-	verifiedBy: string | null;
-	verifiedAt: number | null;
-	refuteReason: string | null;
-	createdAt: number;
-	updatedAt: number;
-}
-
-export interface SentinelAttackChainBranch {
-	id: string;
-	engineId: string;
-	name: string;
-	status: "active" | "merged" | "abandoned";
-	parentBranchId: string | null;
-	mergedIntoBranchId: string | null;
-	createdBy: string;
-	createdAt: number;
-	updatedAt: number;
-}
-
-export interface SentinelAttackChainCheckpoint {
-	id: string;
-	engineId: string;
-	branchId: string;
-	stage: string;
-	passed: boolean;
-	verifiedNodeIds: string[];
-	missing: string[];
-	createdBy: string;
-	createdAt: number;
-}
-
-export interface SentinelAttackChainGraph {
-	engineId: string;
-	branches: SentinelAttackChainBranch[];
-	nodes: SentinelAttackChainNode[];
-	checkpoints: SentinelAttackChainCheckpoint[];
-	revision: number;
-	updatedAt: number;
 }
 
 /**

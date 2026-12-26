@@ -99,8 +99,6 @@ export interface SwarmBoardReadResult {
 	/** Present only for a Swarm coordinator's read; members never see the Goal. */
 	goal?: SentinelTeamGoal | null;
 	goalRoundLimit?: number;
-	/** Bounded attack-chain snapshot (verified facts first, hypotheses labelled unverified). */
-	attackChain?: string;
 }
 
 export interface SwarmCommonPort {
@@ -372,7 +370,6 @@ function formatBoardRead(
 	},
 ): string {
 	const sections: string[] = [];
-	if (result.attackChain?.trim()) sections.push(result.attackChain.trim());
 	if (options.artifactId) {
 		const artifact = result.artifacts.find((item) => item.id === options.artifactId);
 		if (!artifact) return `成果 ${options.artifactId} 不存在。`;

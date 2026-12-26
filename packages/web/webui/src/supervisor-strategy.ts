@@ -23,7 +23,7 @@ export const SUPERVISOR_STRATEGY_OPTIONS: SupervisorStrategyOption[] = [
 	{
 		id: "offensive",
 		label: t("红队推进"),
-		hint: t("关注攻击链下一跳、权限提升和横向，但不放宽安全规则。"),
+		hint: t("关注权限提升、横向移动和可利用路径，但不放宽安全规则。"),
 	},
 	{
 		id: "stealth",

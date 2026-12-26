@@ -11,12 +11,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import {
-	type AttackChainGraph,
-	deserializeAttackChain,
-	emptyAttackChainGraph,
-	serializeAttackChain,
-} from "./attack-chain.ts";
 import { type CodeReproductionResult, parseCodeReproductionResult } from "./code-reproduction.ts";
 import type { EngineSubmission } from "./engine-submission.ts";
 import type {
@@ -352,12 +346,6 @@ CREATE TABLE IF NOT EXISTS swarm_local_boards (
   PRIMARY KEY(engine_id, member_id, assignment_id)
 );
 CREATE INDEX IF NOT EXISTS idx_swarm_local_boards_member ON swarm_local_boards(engine_id, member_id, updated_at ASC);
-CREATE TABLE IF NOT EXISTS swarm_attack_chains (
-  engine_id TEXT PRIMARY KEY,
-  graph TEXT NOT NULL,
-  revision INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
 `;
 
 interface EngineRow {
@@ -2272,50 +2260,6 @@ export class EngineStore {
 				board.memberId,
 				board.assignmentId,
 			);
-	}
-
-	// --- Structured attack-chain DAG ------------------------------------------
-
-	/** The engine's attack-chain graph, or an empty revision-1 graph when absent/corrupt. */
-	getAttackChain(engineId: string): AttackChainGraph {
-		const row = this.db.prepare("SELECT graph FROM swarm_attack_chains WHERE engine_id = ?").get(engineId) as
-			| { graph: string }
-			| undefined;
-		if (!row) return emptyAttackChainGraph(engineId);
-		return deserializeAttackChain(row.graph, engineId) ?? emptyAttackChainGraph(engineId);
-	}
-
-	/** Current stored graph revision (0 when no graph row exists yet). */
-	getAttackChainRevision(engineId: string): number {
-		const row = this.db.prepare("SELECT revision FROM swarm_attack_chains WHERE engine_id = ?").get(engineId) as
-			| { revision: number }
-			| undefined;
-		return row ? Number(row.revision) : 0;
-	}
-
-	/**
-	 * Persist a graph produced by a pure mutation. The write is compare-and-swap
-	 * on revision so a concurrent mutation cannot silently overwrite a newer
-	 * graph; callers re-read and retry once when it reports a conflict.
-	 */
-	saveAttackChain(engineId: string, graph: AttackChainGraph, expectedRevision: number): boolean {
-		return this.inTransaction(() => {
-			const next: AttackChainGraph = { ...graph, engineId, revision: expectedRevision + 1, updatedAt: Date.now() };
-			const result = this.db
-				.prepare(
-					`INSERT INTO swarm_attack_chains (engine_id, graph, revision, updated_at)
-					 VALUES (?, ?, ?, ?)
-					 ON CONFLICT(engine_id) DO UPDATE SET graph = excluded.graph, revision = excluded.revision, updated_at = excluded.updated_at
-					 WHERE swarm_attack_chains.revision = ?`,
-				)
-				.run(engineId, serializeAttackChain(next), next.revision, next.updatedAt, expectedRevision);
-			if (Number(result.changes ?? 0) > 0) {
-				graph.revision = next.revision;
-				graph.updatedAt = next.updatedAt;
-				return true;
-			}
-			return false;
-		});
 	}
 
 	getLocalBoard(engineId: string, memberId: string, assignmentId: string): SentinelSwarmLocalBoard | undefined {

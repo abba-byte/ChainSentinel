@@ -98,9 +98,9 @@ function tabs(html: string): Array<{ html: string; text: string }> {
 
 const BOX = 'aria-label="给协调者的指令"';
 
-test("the workspace has five tabs, and the box to write to the coordinator is only in the tab named for it", () => {
+test("the workspace has four tabs, and the box to write to the coordinator is only in the tab named for it", () => {
 	const canvas = workspace(engine());
-	expect(tabs(canvas).map((tab) => tab.text)).toEqual(["协作画板", "消息 (9)", "攻击链 (0)", "成员 (3)", "协调者"]);
+	expect(tabs(canvas).map((tab) => tab.text)).toEqual(["协作画板", "消息 (9)", "成员 (3)", "协调者"]);
 	// Unopened tabs are not mounted: the canvas has no box, and no other pane is in the markup.
 	expect(canvas).not.toContain(BOX);
 	expect([...canvas.matchAll(/role="tabpanel"/g)]).toHaveLength(1);
@@ -126,8 +126,8 @@ test("the tab carries a dot while the coordinator works, and none while it waits
 	const working = workspace(
 		engine({ members: [{ ...COORDINATOR, status: "working", stateReason: "working" }, ...TEAM.slice(1)] }),
 	);
-	expect(tabs(working)[4]?.html).toContain("ant-badge");
-	expect(tabs(workspace(engine()))[4]?.html).not.toContain("ant-badge");
+	expect(tabs(working)[3]?.html).toContain("ant-badge");
+	expect(tabs(workspace(engine()))[3]?.html).not.toContain("ant-badge");
 });
 
 test("a paused run keeps the conversation readable and the box closed", () => {

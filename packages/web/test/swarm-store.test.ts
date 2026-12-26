@@ -19,7 +19,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { addHypothesisNode, createBranch, verifyAttackChainNode } from "../src/attack-chain.ts";
 import { EngineStore, type SwarmMemberRuntimeState } from "../src/engine-store.ts";
 import type {
 	SentinelEngineLimits,
@@ -1104,7 +1103,7 @@ describe("what a restart leaves behind", () => {
 	});
 });
 
-describe("task DAG, pool roles, credibility, votes and the attack chain", () => {
+describe("task DAG, pool roles, credibility and votes", () => {
 	const evidence = [{ kind: "file" as const, ref: "/work/evidence/login.txt", label: "响应" }];
 
 	test("assignment dependencies are validated on create and update, and persisted", () => {
@@ -1241,40 +1240,5 @@ describe("task DAG, pool roles, credibility, votes and the attack chain", () => 
 		});
 		expect(second.assignment.status).toBe("rework_required");
 		expect(second.artifact.status).toBe("rework_required");
-	});
-
-	test("attack-chain graphs persist with compare-and-swap on revision", () => {
-		const store = storeAt();
-		const engine = run(store);
-		expect(store.getAttackChainRevision(engine.id)).toBe(0);
-		const graph = store.getAttackChain(engine.id);
-		const branch = createBranch(graph, { name: "main", createdBy: "recon" }).branch;
-		if (!branch) throw new Error("branch");
-		const node = addHypothesisNode(graph, {
-			branchId: branch.id,
-			stage: "recon",
-			title: "端口",
-			hypothesis: "443 开放",
-			createdBy: "recon",
-		}).node;
-		if (!node) throw new Error("node");
-		// The first read of an empty graph bumps the in-memory revision label; a
-		// never-stored chain is identified by revision 0.
-		store.getAttackChain(engine.id);
-		expect(store.saveAttackChain(engine.id, graph, 0)).toBe(true);
-		const stored = store.getAttackChain(engine.id);
-		expect(stored.nodes.map((item) => item.id)).toEqual([node.id]);
-		expect(store.getAttackChainRevision(engine.id)).toBe(1);
-		// A stale revision cannot overwrite a newer graph.
-		expect(store.saveAttackChain(engine.id, graph, 0)).toBe(false);
-		const next = store.getAttackChain(engine.id);
-		verifyAttackChainNode(next, {
-			nodeId: node.id,
-			evidenceRefs: evidence,
-			toolCallId: "call-1",
-			verifiedBy: "auditor",
-		});
-		expect(store.saveAttackChain(engine.id, next, store.getAttackChainRevision(engine.id))).toBe(true);
-		expect(store.getAttackChain(engine.id).nodes[0]?.status).toBe("verified");
 	});
 });

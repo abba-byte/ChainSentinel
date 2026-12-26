@@ -13,12 +13,6 @@
  */
 
 import { describe, expect, test } from "vitest";
-import {
-	addHypothesisNode,
-	buildAttackChainSnapshot,
-	createBranch,
-	emptyAttackChainGraph,
-} from "../../src/attack-chain.ts";
 import type { SentinelSwarmPost, SentinelSwarmReview } from "../../src/protocol.ts";
 import { formatPostLine } from "../../src/swarm-board.ts";
 import {
@@ -63,8 +57,7 @@ describe("safety: prompt contracts", () => {
 		]) {
 			expect(prompt).toContain("猜想（未验证）");
 			expect(prompt).toContain("不是前提");
-			expect(prompt).toContain("attack_chain_verify");
-			expect(prompt).toContain("tool_call_id");
+			expect(prompt).not.toContain("attack_chain_");
 		}
 	});
 
@@ -164,24 +157,5 @@ describe("safety: runtime tool guard", () => {
 		expect(
 			guard.evaluate({ sessionKey: "m1", toolName: "bash", args: { command: "shutdown -h now" } }).decision,
 		).toBe("allow");
-	});
-});
-
-describe("safety: long-reasoning recovery", () => {
-	test("the attack-chain snapshot keeps guesses out of the confirmed section", () => {
-		const graph = emptyAttackChainGraph("e1");
-		const branch = createBranch(graph, { name: "main", createdBy: "recon" }).branch;
-		if (!branch) throw new Error("branch");
-		addHypothesisNode(graph, {
-			branchId: branch.id,
-			stage: "initial_access",
-			title: "管理员弱口令",
-			hypothesis: "admin/123456",
-			createdBy: "recon",
-		});
-		const snapshot = buildAttackChainSnapshot(graph);
-		expect(snapshot).toContain("已确认 0");
-		expect(snapshot).toContain("[猜想·未验证]");
-		expect(snapshot).toContain("禁止作为事实前提");
 	});
 });
